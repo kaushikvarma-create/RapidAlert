@@ -529,9 +529,11 @@ class SystemWatchdog:
                         },
                     )
 
-        # Containers have a Docker restart policy, so a crash is normally repaired by Docker before
-        # this audit ever sees an "exited" state. Report it anyway: each new Docker restart is a
-        # crash someone should know about, and a rising count is a crash loop.
+        # Containers are started WITHOUT a Docker restart policy (see scripts/start_vllm.sh), so
+        # Docker's own restart count normally stays at 0 and crashes are handled in PART 1 below.
+        # This check is kept for a container that was created with a policy by hand or by an older
+        # script: there Docker repairs a crash before this audit ever sees an "exited" state, and
+        # each new Docker restart is a crash someone should know about.
         if not hasattr(self, "_docker_restart_counts"):
             self._docker_restart_counts = {}
         for ep in endpoint_states:

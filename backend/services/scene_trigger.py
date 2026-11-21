@@ -3,7 +3,7 @@ SceneTriggerEngine: DINOv2-based lightweight real-time scene change detector.
 Runs facebook/dinov2-small on CUDA at 1-2 FPS per active camera.
 Computes cosine embedding drift between consecutive samples.
 When drift exceeds the threshold, captures pre-trigger context, awaits post-trigger progression,
-and dispatches an Incident Event to the Scheduler for Cosmos Reason2 8B evaluation.
+and dispatches an Incident Event to the Scheduler for evaluation by the vision-language model.
 """
 from __future__ import annotations
 

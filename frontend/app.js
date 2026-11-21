@@ -4121,7 +4121,7 @@ const App = {
       const tbody = document.getElementById('reports-table-body');
       if (tbody) {
         if (!this._cachedReports.length) {
-          tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: var(--text-3); padding: 24px;">No shift reports generated yet. Click "Generate & Email Report Now" or wait for 06:00 AM / 06:00 PM scheduled slots.</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: var(--text-3); padding: 24px;">No reports generated yet. Click "Generate & Email Report Now" or wait for the next 6-hour slot.</td></tr>';
         } else {
           tbody.innerHTML = this._cachedReports.map(r => {
             const stats = r.summary?.stats || {};
@@ -4130,10 +4130,8 @@ const App = {
               ? `<span class="badge badge-green badge-sm">✅ Dispatched</span>`
               : (r.email_status === 'FAILED' ? `<span class="badge badge-red badge-sm" title="${this._esc(r.error_message || '')}">❌ Failed</span>` : `<span class="badge badge-muted badge-sm">${r.email_status}</span>`);
             
-            const isNight = (r.shift_type || '').toUpperCase().includes('NIGHT');
-            const shiftBadge = isNight
-              ? `<span class="badge badge-muted badge-sm">🌙 NIGHT (${r.time_frame || '18:00 - 06:00'})</span>`
-              : `<span class="badge badge-green badge-sm">☀️ DAY (${r.time_frame || '06:00 - 18:00'})</span>`;
+            const kind = this._reportKind(r);
+            const shiftBadge = `<span class="badge ${kind.isNight ? 'badge-muted' : 'badge-green'} badge-sm">${kind.icon} ${this._esc(kind.name)} (${this._esc(kind.window)})</span>`;
 
             return `
               <tr>
@@ -4185,26 +4183,30 @@ const App = {
         <div class="reports-empty-state">
           <div style="font-size: 2.2rem; line-height: 1;">📂</div>
           <div style="font-weight: 600; color: var(--text-secondary);">No shift reports found matching this filter</div>
-          <small style="color: var(--text-tertiary);">Automatic executive reports generate at 06:00 AM and 06:00 PM IST (Rolling buffer: 69 max).</small>
+          <small style="color: var(--text-tertiary);">Automatic reports are generated every 6 hours (00:00, 06:00, 12:00, 18:00 IST).</small>
         </div>
       `;
       return;
     }
 
     container.innerHTML = filtered.map(r => {
-      const isNight = (r.shift_type || '').toUpperCase().includes('NIGHT');
+      const kind = this._reportKind(r);
+      const isNight = kind.isNight;
       const cardClass = isNight ? 'report-card shift-night' : 'report-card shift-day';
-      const shiftIcon = isNight ? '🌙' : '☀️';
-      const shiftLabel = isNight ? 'NIGHT SHIFT' : 'DAY SHIFT';
       const badgeClass = isNight ? 'report-badge-shift night' : 'report-badge-shift day';
 
       const stats = r.summary?.stats || {};
+      // Current reports store "med_count"; reports from before the rewrite stored "medium_count".
+      const mediumCount = stats.med_count ?? stats.medium_count ?? 0;
+      // Older reports carried a parking count and per-zone routines; current ones carry a
+      // written summary instead. Show whichever this report actually has.
+      const parking = r.summary?.parking_counts || '';
       const routines = r.summary?.zone_routines || {};
-      const parking = r.summary?.parking_counts || '2W: 0, 4W: 0, HV: 0';
-
-      // Pick a representative routine summary quote
       const routineCams = Object.keys(routines);
-      const firstRoutine = routineCams.length > 0 ? `${routineCams[0]}: ${routines[routineCams[0]]}` : 'Standard continuous surveillance executed across all camera zones.';
+      const written = (r.summary?.written_summary || '').trim();
+      const snippetLabel = written ? 'Summary' : 'AI Shift Routine';
+      const firstRoutine = written
+        || (routineCams.length > 0 ? `${routineCams[0]}: ${routines[routineCams[0]]}` : 'No summary was stored for this report.');
 
       const isSent = r.email_status === 'SENT';
       const emailBadge = isSent
@@ -4216,8 +4218,8 @@ const App = {
           <div class="report-card-left">
             <div class="report-card-title">${r.title || 'Site Shift Report'}</div>
             <div class="report-shift-pills">
-              <span class="${badgeClass}">${shiftIcon} ${shiftLabel}</span>
-              <span class="report-timeframe-badge">⏱️ ${r.time_frame || (isNight ? '18:00 – 06:00 IST' : '06:00 – 18:00 IST')}</span>
+              <span class="${badgeClass}">${kind.icon} ${this._esc(kind.name)}</span>
+              <span class="report-timeframe-badge">⏱️ ${this._esc(kind.window)}</span>
             </div>
             <div class="report-gen-time">Generated: <strong>${r.generated_at_str}</strong></div>
           </div>
@@ -4226,11 +4228,11 @@ const App = {
             <div class="report-kpi-chips">
               <span class="report-kpi-chip">📊 Analyses: <strong>${stats.total_analyses || 0}</strong></span>
               <span class="report-kpi-chip ${stats.high_count > 0 ? 'kpi-high' : 'kpi-ok'}">🚨 High Severity: <strong>${stats.high_count || 0}</strong></span>
-              <span class="report-kpi-chip">⚠️ Medium: <strong>${stats.medium_count || 0}</strong></span>
-              <span class="report-kpi-chip">🅿️ Parking: <strong>${this._esc(parking.replace(/\\n/g, ' · '))}</strong></span>
+              <span class="report-kpi-chip">⚠️ Medium: <strong>${mediumCount}</strong></span>
+              ${parking ? `<span class="report-kpi-chip">🅿️ Parking: <strong>${this._esc(parking.replace(/\\n/g, ' · '))}</strong></span>` : ''}
             </div>
             <div class="report-routine-snippet" title="${this._esc(firstRoutine)}">
-              🔍 <strong>AI Shift Routine:</strong> ${this._esc(firstRoutine)}
+              🔍 <strong>${snippetLabel}:</strong> ${this._esc(firstRoutine)}
             </div>
           </div>
 
@@ -4251,6 +4253,22 @@ const App = {
         </div>
       `;
     }).join('');
+  },
+
+  // What kind of report a row is, for the list and the cards: its own type ("6-HOUR",
+  // "NIGHT 12-HOUR", "24-HOUR", "CUSTOM") without the "(18:00 – 06:00)" span, plus its time
+  // window. Every report that was not a night report used to be labelled "DAY SHIFT".
+  _reportKind(r) {
+    const type = (r.shift_type || '').toUpperCase();
+    const isNight = type.includes('NIGHT');
+    const isDay = !isNight && type.includes('DAY');
+    return {
+      isNight,
+      icon: isNight ? '🌙' : (isDay ? '☀️' : '🗓️'),
+      name: (r.shift_type || 'REPORT').replace(/\s*\(.*?\)/g, '').trim() || 'REPORT',
+      // summary.time_window carries the dates when a window crosses midnight ("20 Nov 06:00 – 21 Nov 06:00 IST")
+      window: r.summary?.time_window || r.time_frame || '',
+    };
   },
 
   async _fetchReportingStats() {
@@ -4284,11 +4302,23 @@ const App = {
         const rmCoverage = document.getElementById('rm-coverage-days');
         if (rmCoverage) rmCoverage.textContent = `${d.buffer_coverage_days} Days`;
 
+        const badgeEl = document.getElementById('reports-badge-rolling');
+        if (badgeEl) badgeEl.textContent = `Rolling Buffer: ${d.max_buffer} Max`;
+
+        // Short forms so the values fit their boxes; the full text is in the tooltip.
+        const hours = (d.schedule_hours || []).map(h => `${String(h).padStart(2, '0')}:00`);
         const rmSchedule = document.getElementById('rm-schedule-hours');
-        if (rmSchedule) rmSchedule.textContent = (d.schedule_hours || [6, 18]).map(h => `${String(h).padStart(2, '0')}:00`).join(' & ') + ' IST';
+        if (rmSchedule) {
+          rmSchedule.textContent = hours.length ? hours.map(h => h.slice(0, 2)).join(' · ') + ' h' : '—';
+          rmSchedule.title = hours.join(', ') + ' IST';
+        }
 
         const rmNext = document.getElementById('rm-next-run');
-        if (rmNext) rmNext.textContent = `${d.next_scheduled_run} (${d.next_shift})`;
+        if (rmNext) {
+          const full = `${d.next_scheduled_run} (${d.next_shift})`;
+          rmNext.textContent = String(d.next_scheduled_run).replace(/, \d{4}/, '').replace(/:00 IST$/, ' IST');
+          rmNext.title = full;
+        }
 
         const modalRecip = document.getElementById('reports-modal-recipients');
         if (modalRecip) modalRecip.textContent = `Recipients: ${(d.recipients || []).join(', ') || 'None'}`;

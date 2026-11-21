@@ -203,8 +203,7 @@
         .evidence-thumb {
             width: 100%;
             max-width: 110px;
-            height: 62px;
-            object-fit: cover;
+            height: auto;
             border-radius: 3px;
             border: 1px solid #cbd5e1;
             display: block;
@@ -281,9 +280,9 @@
             border: 1px solid #7dd3fc;
         }
         .zone-frame-img {
+            /* Whole frame, never cropped: the height follows the picture's own shape. */
             width: 100%;
-            height: 95px;
-            object-fit: cover;
+            height: auto;
             border-radius: 3px;
             border: 1px solid #94a3b8;
             display: block;
@@ -330,6 +329,8 @@
         .written-summary { margin: 4px 0 12px 0; padding: 10px 12px; background: #f6f8f1; border-left: 4px solid #d67b4c; border-radius: 0 5px 5px 0; page-break-inside: avoid; }
         .ws-label { font-size: 8px; font-weight: 800; color: #b85a24; text-transform: uppercase; letter-spacing: 0.7px; margin-bottom: 3px; }
         .ws-text { font-size: 9.5px; line-height: 1.55; color: #1f2933; }
+        /* An event time in the summary that jumps to its row in the incident table. */
+        .ws-text a.ev-link { color: #b4541f; font-weight: 700; text-decoration: underline; }
     </style>
 </head>
 <body>
@@ -356,7 +357,8 @@
     {% if written_summary %}
     <div class="written-summary">
         <div class="ws-label">Written Summary</div>
-        <div class="ws-text">{{ written_summary }}</div>
+        {# written_summary_html = the same text with event times linked to their rows in table 2 #}
+        <div class="ws-text">{% if written_summary_html %}{{ written_summary_html }}{% else %}{{ written_summary | e }}{% endif %}</div>
     </div>
     {% endif %}
 
@@ -397,7 +399,7 @@
         </thead>
         <tbody>
             {% for ev in all_events %}
-            <tr>
+            <tr id="ev-{{ ev.id }}">
                 <td><b>{{ ev.ts }}</b></td>
                 <td>{{ ev.cam }}</td>
                 <td class="sev-cell">

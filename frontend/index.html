@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dancing+Script:wght@600;700&family=Poppins:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" media="print" onload="this.media='all'" />
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dancing+Script:wght@600;700&family=Poppins:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" /></noscript>
-  <link rel="stylesheet" href="/style.css?v=84" />
+  <link rel="stylesheet" href="/style.css?v=85" />
   <script src="/hls.min.js" defer></script>
   <script>
     (function() {
@@ -97,7 +97,7 @@
           <span id="shard-1-gauge" class="badge badge-mono">8001: [0/4]</span>
         </div>
       </div>
-      <button class="header-reports-btn" id="btn-header-reports" title="📊 Shift Reports &amp; AI Intelligence Archive (Rolling buffer: 69 max)" aria-label="Open Shift Reports Archive">
+      <button class="header-reports-btn" id="btn-header-reports" title="📊 Shift Reports &amp; AI Intelligence Archive" aria-label="Open Shift Reports Archive">
         <span class="reports-icon">📑</span>
         <span class="reports-label">Reports</span>
         <span class="reports-count-pill" id="header-reports-count">0</span>
@@ -769,7 +769,7 @@
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 10px;">
         <div>
           <h3 style="font-size: 0.95rem; font-weight: 700; color: var(--text-1); margin: 0 0 4px 0;">Shift Intelligence &amp; PDF Reports</h3>
-          <p style="font-size: 0.76rem; color: var(--text-3); margin: 0;">Automated executive PDF reports compiled twice daily at 06:00 AM (Night Shift) &amp; 06:00 PM (Day Shift) and dispatched via email.</p>
+          <p style="font-size: 0.76rem; color: var(--text-3); margin: 0;">PDF reports are compiled and emailed every 6 hours (00:00, 06:00, 12:00, 18:00). The 06:00 and 18:00 slots also send a 12-hour report, and 06:00 a 24-hour report.</p>
         </div>
         <button type="button" class="btn-primary" id="btn-generate-report-now" style="font-size: 0.8rem; padding: 7px 14px; gap: 6px;">
           <span>⚡ Generate &amp; Email Report Now</span>
@@ -1482,7 +1482,7 @@
         <div class="archive-modal-header-top">
           <span class="archive-modal-icon">📑</span>
           <h2 id="modal-reports-title">Shift Reports &amp; AI Intelligence Archive</h2>
-          <span class="badge badge-accent" id="reports-badge-rolling">Rolling Buffer: 69 Max</span>
+          <span class="badge badge-accent" id="reports-badge-rolling">Rolling Buffer</span>
         </div>
         <span class="modal-cam-ts" id="reports-buffer-banner">Loading rolling archive buffer stats...</span>
       </div>
@@ -1505,7 +1505,7 @@
       <!-- Summary Stats Strip -->
       <div class="reports-metrics-strip">
         <div class="report-metric-box">
-          <span class="rm-val" id="rm-stored-count">0 / 69</span>
+          <span class="rm-val" id="rm-stored-count">—</span>
           <span class="rm-lbl">Rolling Buffer</span>
         </div>
         <div class="report-metric-box">
@@ -1513,11 +1513,11 @@
           <span class="rm-lbl">Storage Footprint</span>
         </div>
         <div class="report-metric-box">
-          <span class="rm-val" id="rm-coverage-days">34.5 Days</span>
+          <span class="rm-val" id="rm-coverage-days">—</span>
           <span class="rm-lbl">Retention Horizon</span>
         </div>
         <div class="report-metric-box">
-          <span class="rm-val" id="rm-schedule-hours">06:00 &amp; 18:00</span>
+          <span class="rm-val" id="rm-schedule-hours">—</span>
           <span class="rm-lbl">Auto Shifts (IST)</span>
         </div>
         <div class="report-metric-box">
@@ -1551,6 +1551,6 @@
   <!-- ═══════════════════════════════════════════════════════════ TOAST -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="/app.js?v=91"></script>
+  <script src="/app.js?v=93"></script>
 </body>
 </html>

@@ -8,7 +8,9 @@ Maintains a strict rolling buffer of 69 reports (~1.15 months of twice-daily rep
 from __future__ import annotations
 
 import os
+import re
 import sys
+import html as _html_mod
 import json
 import time
 import base64
@@ -120,7 +122,7 @@ class ReportingService:
 
     def _enforce_rolling_buffer(self) -> int:
         """
-        Enforces a rolling buffer of MAX_REPORTS_BUFFER (69 reports).
+        Enforces a rolling buffer of the newest MAX_REPORTS_BUFFER reports.
         Prunes older report records and removes their PDF files from disk.
         """
         pruned_count = 0
@@ -230,7 +232,14 @@ class ReportingService:
             fallback_parts.append(f"{len(quiet)} camera(s) recorded no analyses in this period: " + ", ".join(quiet[:6]) + ".")
         fallback = " ".join(fallback_parts)
 
-        event_lines = [f"- {e['ts']} {e['cam']} [{e['sev']}]: {e['obs'][:220]}" for e in notable_events[:12]]
+        # Every event of the incident table is listed with a short ID ("E1", "E2", ...; set as
+        # e["ref"] by the caller). The model marks the words that describe an event as a link to
+        # that ID, and _link_summary_to_events() turns the mark into a link to the event's row.
+        # Short IDs, not the 6-digit analysis ids: a small model copies "E7" reliably.
+        event_lines = [
+            f"- {e.get('ref', '')} | {e['ts']} | {e['cam']} | {e['sev']} | {e['obs'][:200]}"
+            for e in notable_events
+        ]
         cam_lines = [
             f"- {c}: {total_counts.get(c, 0)} analyses. {routines.get(c, '')[:200]}"
             for c, _ in sorted(total_counts.items(), key=lambda kv: -kv[1])[:20]
@@ -241,17 +250,128 @@ class ReportingService:
             f"Totals: {stats['total_analyses']} analyses; {stats['high_count']} high-severity events; "
             f"{stats['med_count']} medium-severity events; {stats['active_cameras_count']} of "
             f"{stats['total_cameras_count']} cameras reporting.\n\n"
-            "Flagged events (time, camera, severity, observation):\n"
+            "Flagged events (ID | time | camera | severity | observation):\n"
             + ("\n".join(event_lines) if event_lines else "- none")
             + "\n\nPer-camera activity:\n"
             + ("\n".join(cam_lines) if cam_lines else "- none")
-            + "\n\nWrite 4 to 6 plain sentences. State the overall level of activity, describe each flagged "
-            "event with its camera and time (or say clearly that there were none), and name the busiest and "
-            "the quiet cameras. Use only the information above; do not add causes, advice or details that are "
-            "not listed. No headings, no bullet points, no greeting."
+            + "\n\nWrite 4 to 6 plain sentences. State the overall level of activity, describe the flagged "
+            "events, most severe first, each with its camera and its time written exactly as listed (or say "
+            "clearly that there were none), and name the busiest and the quiet cameras. Repeated events of "
+            "the same kind at one camera may be described together, with the time of the first and the last.\n"
+            "LINKS: every time you mention a flagged event, write the words that describe it as a link to "
+            "its ID, in the form [words](ID). Example: [a worker lying motionless on the floor](E1) at "
+            "CAMERA_NAME at 01:42:56. When one phrase describes several events, link it to the first of "
+            "them. Use only IDs from the list above, link nothing else, and never write an ID outside a link.\n"
+            "Use only the information above; do not add causes, advice or details that are not listed. "
+            "No headings, no bullet points, no greeting."
         )
-        text = self._llm_text(prompt, max_tokens=320).replace("\n", " ").strip()
+        text = self._llm_text(prompt, max_tokens=480, timeout=60.0).replace("\n", " ").strip()
+        # A reply that ran into the length limit stops mid-sentence: keep the complete sentences.
+        if text and text[-1] not in ".!?)":
+            cut = max(text.rfind(". "), text.rfind(".) "))
+            if cut > 40:
+                text = text[:cut + 1]
         return text if len(text) > 40 else fallback
+
+    # A clock time in running text: 13:57:58 or 13:57 (not part of a longer number).
+    _TIME_IN_TEXT = re.compile(r"(?<![\d:])(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?![\d:])")
+    # The model's mark for "these words describe flagged event E3": [words](E3), also [words](E3, E4).
+    _EVENT_MARK = re.compile(r"\[([^\[\]]{1,240})\]\(\s*(E\d{1,3})(?:\s*[,;&/–-]\s*E\d{1,3})*\s*\)")
+    # What is left of such a mark when the model writes it wrongly or the text was cut short.
+    _EVENT_MARK_DEBRIS = re.compile(r"\s*\(\s*E\d{1,3}(?:\s*[,;&/–-]\s*E\d{1,3})*\s*\)?|[\[\]]|\bE\d{1,3}\b")
+
+    @classmethod
+    def _tidy(cls, text: str) -> str:
+        """Remove leftover link markup and the spacing it leaves behind."""
+        text = cls._EVENT_MARK_DEBRIS.sub("", text)
+        text = re.sub(r"\s+([,.;:])", r"\1", text)
+        return re.sub(r"[ \t]{2,}", " ", text)
+
+    @classmethod
+    def _plain_summary(cls, text: str) -> str:
+        """The written summary without link markup: for the email body, the archive and the dashboard."""
+        return cls._tidy(cls._EVENT_MARK.sub(r"\1", text or "")).strip()
+
+    @classmethod
+    def _link_summary_to_events(cls, text: str, table_events: list[dict]) -> str:
+        """
+        The written summary as HTML for the PDF, with every reference to a flagged event turned
+        into a link to that event's row in the incident table (the template gives each row the
+        anchor "ev-<analysis id>"). Two kinds of reference are linked:
+
+          - words the model marked as describing an event, "[a worker lying on the floor](E3)":
+            the words become the link. E3 is that event's e["ref"], given to the model in the
+            prompt (see _get_written_summary). A mark with an unknown ID is left as plain words.
+          - a clock time that is a row of the table (see _link_times).
+
+        Nothing is linked on a guess: words the model did not mark stay plain text.
+        """
+        if not text:
+            return ""
+        by_ref = {str(e["ref"]): e for e in table_events if e.get("ref")}
+        out: list[str] = []
+        pos = 0
+        for m in cls._EVENT_MARK.finditer(text):
+            out.append(cls._link_times(cls._tidy(text[pos:m.start()]), table_events))
+            ev = by_ref.get(m.group(2))
+            if ev is not None:
+                out.append(f'<a class="ev-link" href="#ev-{ev["id"]}">{_html_mod.escape(m.group(1))}</a>')
+            else:
+                out.append(cls._link_times(m.group(1), table_events))
+            pos = m.end()
+        out.append(cls._link_times(cls._tidy(text[pos:]), table_events))
+        return "".join(out)
+
+    @classmethod
+    def _link_times(cls, text: str, table_events: list[dict]) -> str:
+        """
+        `text` escaped as HTML, with every clock time that is a row of the incident table linked
+        to that row. A time that is no row (the period bounds, an event not among the rows shown)
+        stays plain text. "HH:MM" matches the row of that minute. When two cameras have a row at
+        the same time, the camera named in the same sentence decides (the nearest one before the
+        time).
+        """
+        esc = _html_mod.escape
+        if not text or not table_events:
+            return esc(text or "")
+
+        def sev_rank(ev: dict) -> tuple:
+            return (0 if ev.get("sev") == "HIGH" else 1, ev.get("mtime", 0))
+
+        out: list[str] = []
+        pos = 0
+        for m in cls._TIME_IN_TEXT.finditer(text):
+            token = m.group(0)
+            if len(token) == 8:
+                cands = [e for e in table_events if e.get("ts") == token]
+            else:
+                cands = [e for e in table_events if str(e.get("ts", "")).startswith(token + ":")]
+            if not cands:
+                continue
+            target = min(cands, key=sev_rank)
+            if len(cands) > 1:
+                s_start = text.rfind(". ", 0, m.start()) + 1
+                s_end = text.find(". ", m.end())
+                sentence = text[s_start: s_end if s_end != -1 else len(text)]
+                t_at = m.start() - s_start
+                best = None
+                for ev in sorted(cands, key=sev_rank):
+                    cam = str(ev.get("cam", ""))
+                    hits = [h.start() for h in re.finditer(r"(?<![\w-])" + re.escape(cam) + r"(?![\w-])", sentence)] if cam else []
+                    if hits:
+                        # "... at CAMERA at 13:57": the camera named BEFORE the time is the one
+                        # meant; a camera named after it only counts when none comes before.
+                        before = [t_at - h for h in hits if h < t_at]
+                        dist = (0, min(before)) if before else (1, min(h - t_at for h in hits))
+                        if best is None or dist < best[0]:
+                            best = (dist, ev)
+                if best is not None:
+                    target = best[1]
+            out.append(esc(text[pos:m.start()]))
+            out.append(f'<a class="ev-link" href="#ev-{target["id"]}">{esc(token)}</a>')
+            pos = m.end()
+        out.append(esc(text[pos:]))
+        return "".join(out)
 
     def _get_camera_key_frames(
         self,
@@ -567,6 +687,15 @@ class ReportingService:
 
                 selected_events.append(ev)
 
+        # selected_events is in importance order here (HIGH first, then MEDIUM, oldest first within
+        # each). Keep the 20 most important and only THEN put them in time order for the table.
+        # Sorting by time first and cutting afterwards dropped every HIGH event that happened after
+        # the 20th MEDIUM one (seen 2026-11-21: 14 HIGH events at 01:42-02:12 were missing from a
+        # table filled with afternoon MEDIUM events, and from the written summary).
+        selected_events = selected_events[:20]
+        summary_events = list(selected_events)   # importance order, for the written summary
+        for i, ev in enumerate(summary_events, 1):
+            ev["ref"] = f"E{i}"                   # the ID the summary's links cite (same dicts as the table rows)
         selected_events.sort(key=lambda x: x["mtime"])
 
         # Per-camera figures. Nothing here depends on a camera's name, so the report works for
@@ -627,9 +756,12 @@ class ReportingService:
             "sanitation_count": sanitation_shift_count,
         }
 
-        written_summary = self._get_written_summary(
-            shift_label, time_window, stats, selected_events, routines, total_counts
+        # The model's text carries link marks ("[words](E3)"). The PDF gets them as links; every
+        # other use (email body, stored summary, dashboard) gets the plain text.
+        written_summary_marked = self._get_written_summary(
+            shift_label, time_window, stats, summary_events, routines, total_counts
         )
+        written_summary = self._plain_summary(written_summary_marked)
 
         # Render PDF via Jinja2 + WeasyPrint
         template_file = Path(__file__).resolve().parent.parent / "templates" / "report_template.html"
@@ -668,6 +800,8 @@ class ReportingService:
             routines=routines,
             zone_activity=zone_activity,
             written_summary=written_summary,
+            # Same text with its event references linked to their rows in the incident table (PDF only).
+            written_summary_html=self._link_summary_to_events(written_summary_marked, selected_events[:20]),
         )
 
         site_slug = "".join(ch if ch.isalnum() else "_" for ch in site_name).strip("_") or "Site"

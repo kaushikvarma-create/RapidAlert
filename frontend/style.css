@@ -4154,6 +4154,10 @@ select.input option {
   grid-template-columns: 240px 1fr auto;
   gap: 20px;
   align-items: center;
+  /* The list is a flex column with a max height. Without this, every card (overflow: hidden
+     lets a flex item shrink below its content) was squeezed to a sliver so they all "fit",
+     instead of the list scrolling. */
+  flex-shrink: 0;
   transition: all 0.2s ease;
   position: relative;
   overflow: hidden;

@@ -1,405 +1,364 @@
 # RapidAlert: Architectural & Technical Deep Dive
-### Engineering Reference: Hybrid Edge VLM Surveillance on NVIDIA Jetson AGX Thor
+### Engineering reference: hybrid edge VLM surveillance on NVIDIA Jetson AGX Thor
+
+> **Last checked against the code: 2026-11-21.** The [README](../README.md) is the overview and operations guide; this document explains how each part works and why it is built that way. File and function names are given so each statement can be checked.
 
 ---
 
-## 1. System Philosophy & Executive Summary
+## 1. System Philosophy
 
-Traditional CCTV computer vision relies on narrow object detection (e.g. YOLO bounding boxes) or basic optical flow thresholds that lack semantic context, causal reasoning, and temporal continuity. Conversely, cloud-hosted Multimodal Large Language Models (MLLMs) introduce multi-second network latencies, bandwidth saturation from multi-camera feeds, and critical data sovereignty liabilities.
+Object detectors (bounding boxes, optical-flow thresholds) are fast but cannot say what is happening or whether it matters. Vision-language models can, but they are far too slow to run on every frame of every camera, and sending site video to a cloud model costs bandwidth and privacy.
 
-**RapidAlert** resolves this paradigm through an **Edge-Native Hybrid Vision Pipeline**:
+RapidAlert splits the work:
 
-1. **Tier 1 (Sub-10ms Fast Path)**: Real-time dense feature extraction via **DINOv2** (`facebook/dinov2-small`) computes continuous cosine embedding drift on local frames to detect any structural or semantic shift with near-zero compute overhead.
-2. **Tier 2 (Deep Multimodal Reasoning Path)**: When a shift exceeds calibrated thresholds, a multi-tier deadline scheduler captures a **4-frame temporal sequence** ($t-10s, t-6.5s, t-3s, t-0s$) and routes it to **Cosmos Reason2 8B (NVFP4)** running across hardware-isolated **NVIDIA Multi-Instance GPU (MIG)** compute shards.
-3. **Tier 3 (Direct Hardware Streaming & Active-Page Viewport)**: High-resolution camera feeds bypass Python CPU image compression entirely through an **Embedded MediaMTX Gateway**, delivering direct Low-Latency HLS (LL-HLS) to HTML5 `<video>` elements decoded by Chromium's GPU hardware video engine.
-4. **Tier 4 (Autonomous Persistence & Follow-Up)**: If a safety hazard or critical incident is flagged (`HIGH`/`DANGER`), an autonomous follow-up loop re-inspects the scene every 10 seconds until the situation resolves.
-5. **Tier 5 (Continuous Watchdog & Shift Reporting)**: A continuous hardware sentinel tracks power cuts, kernel crashes, camera blackouts, and cluster outages, dispatching real-time email alerts and automated 24-hour health digests alongside scheduled shift PDF reports stored in a rolling 69-report archive.
-
----
-
-## 2. Hardware Architecture & Unified Memory Subsystem
-
-### 2.1 NVIDIA Jetson AGX Thor Platform Specifications
-
-* **Compute Silicon**: NVIDIA Blackwell Architecture with 4th Gen Tensor Cores & NVFP4 Tensor Accelerators.
-* **Streaming Multiprocessors (SMs)**: **20 SMs** in physical silicon.
-* **Unified Memory Subsystem**: **128 GB 256-bit LPDDR5X Unified Memory** operating at 4266 MHz (over 200 GB/s bandwidth).
-* **Hardware Media Accelerators**: 
-  - NVDEC (Hardware 4K H.264/H.265/AV1 Decoder Engine)
-  - NVENC (Hardware 4K Real-Time Encoder Engine)
-  - OFA (Optical Flow Hardware Accelerator)
-  - Hardware JPEG Decoder Engine
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                       NVIDIA AGX THOR SILICON (20 SMs)                      │
-├──────────────────────────────────────────────┬──────────────────────────────┤
-│       Profile 83: MIG 2g.0gb+gfx (12 SMs)    │ Profile 78: MIG 1g.0gb+me (8 SMs) │
-├──────────────────────────────────────────────┼──────────────────────────────┤
-│ • 12 CUDA Streaming Multiprocessors         │ • 6 Active CUDA Compute SMs  │
-│ • 3D Graphics & Vulkan/OpenGL Engine         │ • 2 Hardware Media Controllers│
-│ • Display Engine / Xorg / Desktop Attached   │ • 1× NVDEC (Hardware 4K Dec) │
-│ • vLLM Instance 0 (Port 8000)                │ • 1× NVENC (Hardware 4K Enc) │
-│ • RapidAlert Backend (DINOv2 + NVMM)        │ • 1× OFA (Optical Flow Accel)│
-│                                              │ • 1× JPEG Hardware Decoder   │
-│                                              │ • vLLM Instance 1 (Port 8001)│
-└──────────────────────────────┴───────────────┴──────────────────────────────┘
-```
-
-### 2.2 Unified Memory Mechanics & Allocation Topology
-
-On NVIDIA Thor, **Host RAM and GPU VRAM share the same physical silicon address space**. Every CUDA tensor, frame buffer, and PagedAttention KV cache block directly claims physical LPDDR5X system RAM.
-
-#### Memory Sizing Formula in vLLM:
-The physical memory claimed by each vLLM instance on startup is governed by:
-$$\text{Memory}_{\text{vLLM}} = \text{Weights}_{\text{NVFP4}} + \left( \text{RAM}_{\text{total}} \times \text{gpu\_memory\_utilization} \right)$$
-
-Where:
-* $\text{Weights}_{\text{NVFP4}} \approx 7.35\text{ GiB}$ for `vrfai/Cosmos-Reason2-8B-NVFP4`.
-* $\text{RAM}_{\text{total}} = 122.8\text{ GiB}$ (Usable LPDDR5X capacity).
-
-#### Production Memory Budget:
-```
-Total Unified Physical Memory: 122.8 GiB (128 GB)
-├── vLLM Instance 0 (Port 8000, 12 SMs) ── 0.33 util ── 40.5 GiB (7.35 GB Weights + 33.15 GB KV Cache)
-├── vLLM Instance 1 (Port 8001,  8 SMs) ── 0.30 util ── 36.8 GiB (7.35 GB Weights + 29.45 GB KV Cache)
-├── RapidAlert Backend (uvicorn / DINOv2) ────────────── 21.0 GiB (Embedding Model + 7× NVMM Frame Buffers)
-├── Desktop, GNOME Shell, Xorg & IDE ──────────────────── 8.0 GiB (Display Server & Dev Tools)
-└── Uncommitted Safety Headroom ───────────────────────── 16.5 GiB (Burst Concurrency & Zero-OOM Buffer)
-```
-
-### 2.3 Dynamic NVML Power-Curve GPU Utilization Engine
-Under Jetson Thor MIG mode, traditional static driver utilization queries return discrete sub-partition metrics. RapidAlert implements a unified **NVML Dynamic Power-Curve Model** (`backend/services/metrics_monitor.py`):
-$$\text{Activity } (\%) = \min\left(100, \max\left(0, \frac{\text{Power}_{\text{NVML}} - P_{\text{idle}}}{P_{\text{max}} - P_{\text{idle}}} \times 100\right)\right)$$
-* $P_{\text{idle}} = 18.0\text{ W}$ (Baseline idle platform power).
-* $P_{\text{max}} = 120.0\text{ W}$ (Full compute saturation under Dual-MIG parallel inference).
+1. **A cheap, always-on trigger.** DINOv2 (`facebook/dinov2-small`) embeds one frame per camera every 1.5 s, all cameras in a single batch, and measures how far each camera has moved from its previous sample.
+2. **An expensive, on-demand judge.** Only when a camera's scene changes, or it has been quiet for its routine interval, are a few labelled frames sent to the vision-language model (`cyankiwi/Qwen3.5-9B-AWQ-4bit` on vLLM), which returns a description and a severity as JSON.
+3. **Persistence.** A HIGH or DANGER result is re-checked every 10 s until it clears.
+4. **Everything on the device.** Two model containers on separate GPU slices, one Python backend, one SQLite file.
 
 ---
 
-## 3. Direct Hardware RTSP Streaming & Low-Latency HLS Architecture
+## 2. Process Layout
 
-Streaming 7 high-definition CCTV cameras over standard HTTP multipart MJPEG requires continuous server-side JPEG compression, consuming upwards of 200–400% CPU on multi-core systems and introducing frame lag. RapidAlert bypasses this through an **Embedded MediaMTX Hardware Passthrough Architecture**.
+| Process | Started by | Role |
+| :--- | :--- | :--- |
+| `python3 -m uvicorn backend.main:app` (port 7000) | `run.sh`, under the `rapidalert` systemd service | ingest, trigger, scheduler, storage, watchdog, reports, API, dashboard |
+| `rapidalert_vllm_0` (port 8000), `rapidalert_vllm_1` (port 8001) | `scripts/start_vllm.sh`, called by `run.sh` and by the watchdog | the vision-language model |
+| `mediamtx` (ports 8554, 8888, 8889, API 9997) | `backend/services/mediamtx_service.py` | live video gateway |
+| `scripts/stream_transcode.sh`, one per watched camera | MediaMTX, on demand | H.265 → H.264 for the browser |
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                 DIRECT HARDWARE VIDEO INGESTION & PLAYBACK                  │
-├─────────────────────────────────────────────────────────────────────────────┤
-│ 1. IP Cameras (H.264/H.265 RTSP) ──> MediaMTX Daemon (Port 8888 / 8889)    │
-│ 2. MediaMTX Repackages RTSP into Low-Latency HLS fMP4 Chunks (200ms parts)  │
-│ 3. Frontend HTML5 <video> + Hls.js Pulls Chunks via HTTP                    │
-│ 4. Chromium GPU Video Decoder (VDPAU / NVDEC) Decodes Directly to Display   │
-│                                                                             │
-│ Result: 0% Server CPU Transcoding | Native 30/60 FPS | Sub-Second Latency   │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
+uvicorn runs with `--loop asyncio`, not uvloop: uvloop starts every subprocess with a full `fork()` of this multi-gigabyte, roughly 500-thread process, which froze the event loop for about a second per call. The network check alone runs about ten `nmcli`/`ip` commands every 10 s, so the loop was frozen most of the time (a status request took 4–14 s). asyncio's loop starts subprocesses with `vfork`/`posix_spawn`.
 
-### 3.1 MediaMTX Daemon Lifecycle & Dynamic Configuration
-* **Supervision**: `backend/services/mediamtx_service.py` dynamically writes `stream/mediamtx.yml` based on active cameras in `config/cameras.json`.
-* **Port Allocations**:
-  - `8888`: Low-Latency HLS (LL-HLS) endpoint (`http://localhost:8888/{slug}/index.m3u8`).
-  - `8889`: WebRTC / WHEP endpoint (`http://localhost:8889/{slug}/whep`).
-  - `8554`: Local RTSP proxy.
-  - `9997`: MediaMTX control API.
-
-### 3.2 Active-Page Pagination & Zero-Overhead Viewport Policy
-* **Pagination Bounds**:
-  - In $2\times2$ mode (4 cameras/page), only the 4 cameras on the current page have active media sockets.
-  - In $3\times2$ mode (6 cameras/page), only the 6 cameras on the current page are connected.
-* **Socket Teardown on Page Switch**:
-  - When switching pages (e.g. Page 1 $\leftrightarrow$ Page 2), `_detachDirectStream(name)` immediately calls `hls.destroy()` and unloads the `<video>` element, freeing browser socket pools and network bandwidth.
-* **Thread-Safe Fallback Pipeline (`FrameStore`)**:
-  - If a browser lacks HLS support or during stream initialization, `FrameStore` provides an optimized MJPEG stream using a `threading.Condition` and monotonic sequence numbers (`cur_seq`), waking waiting threads in $<0.1\text{ms}$ upon new NVDEC frame decode.
+Blocking work (decoding, DINOv2, JPEG encoding, SQLite writes, PDF rendering, SMTP) runs in worker threads so the event loop stays free for WebSocket and API traffic.
 
 ---
 
-## 4. Multi-Instance GPU (MIG) & Container Virtualization
+## 3. Ingest and the Frame Buffer
 
-### 4.1 Supported MIG Profiles on NVIDIA Thor (Official JetPack 7.2 Matrix)
+**Decoding** (`backend/services/nvidia_ingest.py`, `camera_manager.py`). Each camera has its own GStreamer pipeline built on `nvurisrcbin` (hardware decode, RTSP over TCP, automatic reconnect), followed by `videorate drop-only=true max-rate=5`. Frames are dropped while still on the GPU, *before* the conversion and copy to CPU memory (measured: about 24% of a core per camera down to about 8%). If the hardware pipeline cannot be built, the camera falls back to OpenCV/FFmpeg on the CPU, and after a failure it retries with a delay.
 
-NVIDIA Jetson AGX Thor introduces Multi-Instance GPU (MIG) capability on Tegra Blackwell silicon, featuring **20 physical Streaming Multiprocessors (SMs)** and a 3-slice hardware partitioning architecture. The platform supports seven distinct MIG profiles:
+**Buffer** (`backend/services/frame_store.py`). Each camera has a `deque(maxlen=INGEST_FPS × FRAME_HISTORY_SEC)` = 5 fps × 20 s = 100 entries of `(frame, monotonic timestamp)`. `put()` also rejects a frame that arrives less than 0.15 s after the previous one, because the CPU fallback delivers the camera's full frame rate and would otherwise shrink the history to a few seconds.
 
-| Deployment Status | Profile ID | Profile Name | Slices | Compute SMs | Graphics Engine | Media Engine | Description & Target Workload |
-| :---: | :---: | :--- | :---: | :---: | :---: | :---: | :--- |
-| 🟢 **Active (Shard 1)** | **78** | `MIG 1g.0gb+me` | 1 | 6 SMs | No | **Yes** (NVENC/DEC/OFA/JPEG) | 1-slice configuration with engine/media tasks. Dedicated video reasoning (**vLLM Shard 1**, Port 8001). |
-| 🔄 *Fallback (Shard 1)* | **80** | `MIG 1g.0gb` | 1 | 6 SMs | No | No | 1-slice plain compute instance (automated fallback if Profile 78 is locked). |
-| ⚪ *Supported* | **81** | `MIG 1g.0gb+gfx` | 1 | 6 SMs | **Yes** (3D GFX) | No | 1-slice compute instance with 3D graphics support for embedded displays. |
-| ⚪ *Supported* | **82** | `MIG 2g.0gb` | 2 | 12 SMs | No | No | 2-slice plain compute instance. Headless high-throughput CUDA compute. |
-| 🟢 **Active (Shard 0)** | **83** | `MIG 2g.0gb+gfx` | 2 | 12 SMs | **Yes** (3D GFX + Display) | No | Display/desktop, DINOv2 feature extraction & primary VLM reasoning (**vLLM Shard 0**, Port 8000). |
-| ⚪ *Supported* | **0** | `MIG 3g.0gb` | 3 | 20 SMs | No | No | 3-slice full plain compute instance. Headless massive-scale unified compute (100% silicon). |
-| ⚪ *Supported* | **32** | `MIG 3g.0gb+gfx` | 3 | 20 SMs | **Yes** (3D GFX + Display) | No | 3-slice full compute instance with graphics support. Full silicon utilization with desktop display. |
-
-#### Architectural Pairing Rationale on Jetson AGX Thor:
-Physical silicon on Jetson Thor comprises **20 Streaming Multiprocessors (SMs)**:
-* **JetPack 7.2 Official Production Pairing**: **Profile 83 (`2g.0gb+gfx`, 12 SMs) + Profile 78 (`1g.0gb+me`, 8 SMs [6 Compute + 2 Media])**.
-  * Total Silicon Allocation: $12 + 8 = 20\text{ SMs}$ (**100% hardware saturation**).
-  * **Slice 0 (Profile 83)**: Binds the local desktop display, Xorg server, DINOv2 real-time embedding extraction, and `vllm_0` on port 8000.
-  * **Slice 1 (Profile 78)**: Dedicated to `vllm_1` on port 8001, utilizing hardware media controllers for accelerated visual token handling.
-* **Fallback Pairing**: If Profile 78 is locked or unavailable, `scripts/create-thor-mig.sh` automatically falls back to **Profile 83 (`2g.0gb+gfx`) + Profile 80 (`1g.0gb`)**.
-
-#### Automated Partitioning Lifecycle (`scripts/create-thor-mig.sh`):
-1. **Driver Accessibility Check**: Polls `nvidia-smi` up to 30s during kernel boot to ensure driver readiness.
-2. **Persistence Mode & MIG Activation**: Enables persistence mode (`nvidia-smi -pm 1`) and activates MIG on GPU 0 (`nvidia-smi -i 0 -mig 1`).
-3. **Dual Verification (`COUNT` and `CI_COUNT`)**: Inspects both GPU Instances (`nvidia-smi mig -lgi`) and Compute Instances (`nvidia-smi mig -lci`). If either is missing, it dynamically recovers the missing compute instance (`nvidia-smi mig -i 0 -gi 2 -cci`).
-4. **Batch Slice Creation**: Executes batch provisioning (`nvidia-smi mig -i 0 -cgi 83,78 -C`), falling back to `83,80` or sequential creation if needed.
-5. **Permissions & Configuration Synchronization**: Grants container access to capability devices (`chmod 666 /dev/nvidia-caps/nvidia-cap*`) and automatically discovers and writes the dynamic MIG UUIDs directly into `config/system.json`.
+**Choosing frames.** `get_temporal_frames(cam, count, span_sec)` picks `count` frames evenly spread over the last `span_sec` seconds and removes consecutive duplicates (a camera that has just connected has too little history to fill every position). `offset_labels()` builds the label for each frame from its **real** capture timestamp, so a label never claims a spacing the frames do not have.
 
 ---
 
-### 4.2 Jetson Container Device Interface (CDI) & Capability Node Mapping Architecture
+## 4. The Scene Trigger
 
-Standard desktop Docker parameters such as `--gpus all` or `NVIDIA_VISIBLE_DEVICES=MIG-...` **fail on Jetson Tegra platforms** running JetPack 7.2 CDI in CSV mode. Jetson requires direct pass-through of the underlying **MIG Capability Device Nodes** located in `/dev/nvidia-caps/`:
+`backend/services/scene_trigger.py`
+
+**Loop.** Every `semantic_interval` (1.5 s) the engine takes the newest frame of every camera that is due and runs them through DINOv2 in one batched forward pass in a worker thread. If the batch fails, it falls back to one frame at a time so one bad frame cannot blind every camera.
+
+**Drift.** Embeddings are L2-normalised; drift is
+
+$$\text{drift} = 1 - E_{\text{prev}} \cdot E_{\text{now}}$$
+
+against the camera's **previous sample**. Comparing consecutive samples means a slow change in lighting never accumulates into a trigger, while anything that changes the scene between two samples does. A camera's first 3 seconds only record a sample and cannot trigger.
+
+**Decision.**
+
+| Condition | Result |
+| :--- | :--- |
+| drift ≥ major threshold (`dino_major_threshold`, 0.06) | tier 2, priority 0 |
+| drift ≥ minor threshold (`dino_minor_threshold`, 0.03) | tier 3, priority 1 |
+| camera triggered less than `event_cooldown` (15 s) ago | ignored |
+
+A camera can override the thresholds with `major_threshold` / `minor_threshold`. If only a major (or the legacy single `threshold`) is given, the minor is half of it. These thresholds were calibrated on site; treat them as tuned values.
+
+**Collecting the frames** (`_collect_incident`). Constants at the top of the file:
+
+```python
+PRE_TRIGGER_OFFSETS  = (-5.0, -2.0)
+POST_TRIGGER_OFFSETS = (2.5, 5.0)
+MAX_TRIGGER_FRAMES   = 5
+```
+
+1. Take the frames nearest to 5 s and 2 s before the trigger from the buffer, plus the trigger frame. Duplicates are dropped.
+2. Broadcast a `scene_shift` event to the dashboard at once, with thumbnails, so the operator sees the trigger immediately.
+3. Sleep until 2.5 s and then 5 s after the trigger frame, taking the newest frame each time.
+4. Encode all frames at the model size (`vlm_frame_width` 960 px, quality 90), build the labels, and hand the incident to the scheduler.
+
+The earlier design sent four frames from *before* the trigger, the oldest 10 s back. That showed the model the lead-up but not the outcome, which is the part that decides severity (did the person get up, did the vehicle stop). The cost is a deliberate 5-second wait.
+
+> **The 5-image limit.** The total must not exceed the model server's `--limit-mm-per-prompt '{"image": 5}'`. A request with more images is rejected with HTTP 400 and the trigger is lost. Raise the server limit and recreate both containers *before* raising the frame count.
+
+---
+
+## 5. Scheduler
+
+`backend/services/scheduler.py`, `priority_queue.py`
+
+### 5.1 Queue and priorities
+One priority queue of `(priority, sequence, job)`:
+
+| Priority | Jobs |
+| :---: | :--- |
+| 0 | follow-ups, major shifts |
+| 1 | minor shifts |
+| 2 | routine checks |
+
+A pool of worker tasks takes jobs from it (`initial_concurrency` 4, at most `max_concurrency` 4 on site). `_tune_loop` adds a worker when the recent 95th-percentile latency is under 4 s and removes one when it is over 12 s, within those bounds.
+
+### 5.2 Triggers are never dropped
+`queue_incident()` handles every collision for a camera:
+
+| Already outstanding for this camera | What happens to the new trigger |
+| :--- | :--- |
+| a queued routine check | the routine check is cancelled; the trigger is queued |
+| a queued trigger | replaced by the newer one; the earliest trigger time is kept |
+| a running trigger | held in one pending slot and run immediately afterwards (further triggers merge into it) |
+| a running routine check | runs alongside it on the reserved slot |
+
+### 5.3 Routine checks
+`_feed_loop` picks the camera that has gone longest without an analysis and is past its `heartbeat_sec`. It only admits a routine check while the number of outstanding routine checks is below *healthy model capacity − 1* (`TRIGGER_RESERVED_SLOTS`), so one slot is always free for triggers. There is always room for at least one routine check, so they are slowed by load but never starved.
+
+If the model was still warming up and returned a placeholder, the result is not stored as a real LOW result, and the camera is retried soon instead of waiting a full interval.
+
+### 5.4 After the result
+`_analyze_job` applies, in order:
+
+1. **Camera policy** (`_apply_severity_policy`). The model's `priority_flags` and `routine_flags` are kept only if they match an item in that camera's `severe_incidents` / `low_incidents`, so the model cannot invent a checklist item and use it as proof. Then, first match wins:
+
+   | Condition | Severity / safety |
+   | :--- | :--- |
+   | a matched priority flag | HIGH / DANGER |
+   | a matched routine flag | LOW / OK |
+   | model said HIGH or DANGER | HIGH / DANGER |
+   | model said MEDIUM or WARNING | MEDIUM / WARNING |
+   | anything else | LOW / OK |
+
+2. **Consistency fix**: safety `DANGER` with a severity below HIGH becomes `HIGH`.
+3. **Storage**: the analysis row and the frames (480 px thumbnails) are written in a worker thread.
+4. **Alert engine**: raises an alert if severity or safety is in the configured trigger lists, and broadcasts over WebSocket.
+5. **Follow-up**: if the result is HIGH/EXTREME or DANGER and raised an alert, a follow-up is scheduled after `followup_interval_sec`. A follow-up that is still elevated schedules the next, up to `followup_max_cycles`; one that is not ends the chain with a "resolved" log line.
+
+Follow-up frames span the time since the previous check, and the first label is marked "Previous check" only when a frame really sits within half a second of that moment.
+
+---
+
+## 6. Model Pool and Routing
+
+`backend/services/vlm_client.py` — `MIGAwareVLMPool`, `_EndpointShard`
+
+Each shard has a bounded priority queue and `max_concurrent` (2) worker tasks, so at most two requests are in flight per container.
+
+**Routing.** `analyze()` sends a job to the shard with the lowest
+
+$$\text{load score} = (\text{in flight} + \text{queued} + 1) \times \text{recent seconds per request}$$
+
+"Recent" is the mean of the last 12 request times. If a shard has had no result for 180 s the measurement is considered stale and a guess is used instead (10 s ÷ `weight`). Routing originally used fixed weights on the assumption that the 12-SM slice is the faster one. Measurements showed that is not stable: the slice that is sharing its GPU with decoding, transcoding or the desktop at that moment is the slow one. So speed is measured.
+
+**Request.** OpenAI-style `/v1/chat/completions`: a system message, then for each frame a text label (`Frame 2 of 5 [t -2.0s (Onset)]:`) followed by the image, then the prompt. `max_tokens` 256, temperature 0.15, and `enable_thinking: false`, which keeps the reply short and JSON-only.
+
+**Health.** A background loop probes each shard. A shard that fails to connect or times out is suspended (`load score = ∞`) until a real one-token inference succeeds. If no shard is healthy, `analyze()` returns a "warming up" placeholder and checks `/health` directly so a freshly loaded model is used at once.
+
+**Container settings** (`scripts/start_vllm.sh`, the single definition of the launch command):
+
+| Flag | Value | Why |
+| :--- | :--- | :--- |
+| `--max-model-len` | 6144 | 5 frames at 960 px are about 3,550 prompt tokens; this leaves room for the reply |
+| `--limit-mm-per-prompt` | `{"image": 5}` | matches the trigger frame count |
+| `--max-num-seqs` | 4 | the server's own cap; the backend sends at most 2 at a time |
+| `--kv-cache-memory-bytes` | 12 GiB | fixed size. Left to itself vLLM measures free memory while it starts, and on unified memory that measurement includes whatever other processes allocate or free in those minutes; it once computed a negative cache size and the container crashed |
+| `--gpu-memory-utilization` | 0.2 | per endpoint (`gpu_utilization`) |
+| restart policy | **none** | see section 9.3 |
+
+`max_concurrent: 2` and `kv_cache_gb: 12` are calibrated values; changing them changes latency for every camera.
+
+---
+
+## 7. GPU Slices and Containers
+
+### 7.1 MIG on the Thor
+`scripts/create-thor-mig.sh` (installed as `nvidia-mig.service` by `scripts/install_clean_mig_service.sh`, ordered before the display manager and before `rapidalert.service`):
+
+1. waits up to 180 s for the NVIDIA driver;
+2. turns on persistence mode and MIG;
+3. creates the 2-slice instance (profile 83, `2g.0gb+gfx`, 12 SMs; fallback 82) and the 1-slice instance (profile 78, `1g.0gb+me`, 6 SMs plus the media engine; fallback 80) if either is missing;
+4. makes `/dev/nvidia-caps/nvidia-cap*` accessible to containers;
+5. writes the discovered MIG UUIDs into `config/system.json` (`vllm_endpoints[*].mig_uuid`, `backend_mig_uuid`).
+
+### 7.2 How a container reaches its slice
+On JetPack, `--gpus` and `NVIDIA_VISIBLE_DEVICES=MIG-…` do not select a slice. The container must be given the capability device nodes for its GPU instance:
 
 ```
 /dev/nvidia-caps/
-├── nvidia-cap1   ──> [config 1]  Root MIG Configuration Node (MANDATORY FOR ALL CONTAINERS)
-├── nvidia-cap2   ──> [monitor 2] Global MIG Monitoring Node
-├── nvidia-cap12  ──> [gpu0/gi1/access] GPU Instance 1 Access Control
-├── nvidia-cap13  ──> [gpu0/gi1/ci0/access] GPU Instance 1 Compute Instance 0 Access Control
-├── nvidia-cap21  ──> [gpu0/gi2/access] GPU Instance 2 Access Control
-└── nvidia-cap22  ──> [gpu0/gi2/ci0/access] GPU Instance 2 Compute Instance 0 Access Control
+├── nvidia-cap1    ┐
+├── nvidia-cap12   ├─ rapidalert_vllm_0  (GPU instance 1)
+├── nvidia-cap13   ┘
+├── nvidia-cap2    ┐
+├── nvidia-cap21   ├─ rapidalert_vllm_1  (GPU instance 2)
+└── nvidia-cap22   ┘
 ```
 
-> [!CRITICAL]
-> **The `nvidia-cap1` Universal Root Dependency**:
-> On JetPack 7.2, `/dev/nvidia-caps/nvidia-cap1` represents the global MIG configuration capability. **Every CUDA container running under MIG must mount `/dev/nvidia-caps/nvidia-cap1`**, regardless of whether it resides on GI 1 or GI 2. If `nvidia-cap1` is omitted from GI 2, the container will suffer `cudaErrorNoDevice` or fail driver initialization.
+`start_vllm.sh <index>` passes every node matching `nvidia-cap<index+1>*`; the lists above are what the two running containers hold (`docker inspect`). The backend itself is pinned to slice 0 by `run.sh` (`CUDA_VISIBLE_DEVICES=<backend_mig_uuid>`), falling back to device 0 if that UUID is not active.
 
-#### Production Docker Launch Specifications:
-
-```bash
-# Instance 0 (GI 1 / Slice 0: Profile 83, 12 SMs, Port 8000)
-docker run -d \
-    --name "rapidalert_vllm_0" \
-    --runtime nvidia \
-    --network host \
-    --shm-size=4g \
-    -e NVIDIA_VISIBLE_DEVICES=all \
-    -e CUDA_VISIBLE_DEVICES=0 \
-    -e VLLM_HOST_IP=127.0.0.1 \
-    -e NCCL_SOCKET_IFNAME=lo \
-    -e GLOO_SOCKET_IFNAME=lo \
-    --device /dev/nvidia-caps/nvidia-cap1 \
-    --device /dev/nvidia-caps/nvidia-cap12 \
-    --device /dev/nvidia-caps/nvidia-cap13 \
-    -v /home/clove/.cache/huggingface:/data/models/huggingface \
-    ghcr.io/nvidia-ai-iot/vllm:latest-jetson-thor \
-    vllm serve "vrfai/Cosmos-Reason2-8B-NVFP4" \
-        --host 0.0.0.0 --port 8000 \
-        --gpu-memory-utilization 0.33 \
-        --max-model-len 4096 \
-        --tensor-parallel-size 1
-
-# Instance 1 (GI 2 / Slice 1: Profile 78, 8 SMs, Port 8001)
-docker run -d \
-    --name "rapidalert_vllm_1" \
-    --runtime nvidia \
-    --network host \
-    --shm-size=4g \
-    -e NVIDIA_VISIBLE_DEVICES=all \
-    -e CUDA_VISIBLE_DEVICES=0 \
-    -e VLLM_HOST_IP=127.0.0.1 \
-    -e NCCL_SOCKET_IFNAME=lo \
-    -e GLOO_SOCKET_IFNAME=lo \
-    --device /dev/nvidia-caps/nvidia-cap1 \
-    --device /dev/nvidia-caps/nvidia-cap21 \
-    --device /dev/nvidia-caps/nvidia-cap22 \
-    -v /home/clove/.cache/huggingface:/data/models/huggingface \
-    ghcr.io/nvidia-ai-iot/vllm:latest-jetson-thor \
-    vllm serve "vrfai/Cosmos-Reason2-8B-NVFP4" \
-        --host 0.0.0.0 --port 8001 \
-        --gpu-memory-utilization 0.30 \
-        --max-model-len 4096 \
-        --tensor-parallel-size 1
-```
+### 7.3 Memory
+CPU and GPU share one pool (122 GiB usable). Measured on 2026-11-21 with 24 cameras: about 21.8 GiB of GPU memory per model container, about 3.7 GiB for the backend, 72 GiB used in total and 50 GiB available. Compiler caches (`~/.cache/rapidalert/vllm`) are mounted into the containers so a restart does not recompile.
 
 ---
 
-### 4.3 Container Lifecycle & Autonomous Health Engine (`ContainerManager`)
+## 8. Live Video
 
-RapidAlert features a dedicated **Container Management & Self-Healing Subsystem** (`backend/services/container_manager.py`) engineered to autonomously detect, triage, and recover crashed or stalled vLLM instances without operator intervention.
+`backend/services/mediamtx_service.py`, `scripts/stream_transcode.sh`, `frontend/app.js`
 
-```
-                  15-Second Watchdog Loop
-                             │
-                             ▼
-              ContainerManager.inspect_container()
-                             │
-            ┌────────────────┴────────────────┐
-            ▼                                 ▼
-   State: Running & Healthy          State: Exited / Dead / OOM / Unresponsive
-            │                                 │
-     (Continue Loop)                          ▼
-                                 Check Crash-Loop Backoff
-                                 (Max 3 Restarts / 10 Min)
-                                              │
-                         ┌────────────────────┴────────────────────┐
-                         ▼                                         ▼
-                 [Limit Exceeded]                          [Under Threshold]
-               Halt Auto-Restart                         Execute Healing Action:
-               Send Alert: BACKOFF_EXCEEDED              1. Soft `docker restart`
-                                                         2. Fallback: Clean CDI Launch
-                                                                   │
-                                                                   ▼
-                                                         Poll /health up to 60s
-                                                                   │
-                                                                   ▼
-                                                         Send Real-Time Crash Alert
-                                                         with Monospace Logs & Solving Tools
-```
+The backend writes `stream/mediamtx.yml` from the camera list, with two paths per camera:
 
-#### Key Capabilities:
-1. **Low-Level Docker Inspection**: Extracts `State.Status`, `State.ExitCode`, `State.OOMKilled`, `State.StartedAt`, and `State.FinishedAt` via non-blocking queries.
-2. **Crash-Loop Backoff Guardrails**: Maintains a sliding chronological window of restarts (`max_restarts = 3` in `cooldown_seconds = 600`). Prevents thrashing, CUDA driver corruption, and SSD burn-in when fatal model weights or driver bugs occur.
-3. **Automated Post-Mortem Log Capture**: Automatically extracts the trailing 40 lines of container `stdout`/`stderr` (`docker logs --tail 40`) upon failure.
-4. **Host Telemetry Snapshot**: Records free physical RAM, swap usage, disk availability, and GPU power draw at the instant of failure.
-5. **Audited Remediation**: Logs all recovery actions and outcomes to the SQLite `watchdog_sanitation_log` table.
+* `<slug>`: the camera's own stream, pulled only on demand;
+* `<slug>_live`: `runOnDemand: stream_transcode.sh`, closed 10 s after the last viewer.
+
+The transcoder decodes on the hardware decoder, scales on the GPU to 1280×720, encodes H.264 on the hardware encoder and publishes to MediaMTX over local RTMP. No frame passes through Python. The browser connects with WebRTC (WHEP) to `:8889/<slug>_live/whep`.
+
+The camera-name-to-slug rule (`get_safe_cam_slug` in Python, `_getCamSlug` in JavaScript) must produce the same string on both sides: only `a-z`, `0-9` and `_`.
+
+MJPEG fallback: `FrameStore.get_frame_since()` blocks on a per-camera condition variable and encodes a JPEG only when a client is waiting, so cameras nobody is watching cost nothing.
 
 ---
 
-## 5. Two-Tier In-Memory Queuing & Scheduling System
+## 9. Watchdog
 
+`backend/services/watchdog.py`, `container_manager.py`, `watchdog_emailer.py`
+
+### 9.1 Loop
+Every 15 s: camera staleness, disk space, container audit, and the daily-digest clock. Every 30 s: a sweep for stray backend processes and launchers left by an earlier run.
+
+### 9.2 Cameras and disk
+A camera with no frame for 15 s is logged as a warning (once a minute). When at least half the cameras (and at least 2) are stale, and the backend has been up 45 s, a `CAMERA_BLACKOUT` email is sent; when none are stale a `[RESOLVED]` email follows. Disk below 5% free raises `STORAGE_CRITICAL`, cleared at 10%.
+
+### 9.3 Containers
 ```
-Trigger Event (Tier 2 / Tier 3 / Follow-Up)
-                  │
-                  ▼
-┌─────────────────────────────────────────────────────────┐
-│     Tier A: Global Dispatch Priority Queue              │
-│     (In-Memory asyncio.PriorityQueue, Zero IPC)         │
-│     • Priority 0: Critical Follow-Up & Major Incident   │
-│     • Priority 1: Minor Scene Shift                     │
-│     • Priority 3: Routine Ambient Heartbeat             │
-└─────────────────────────┬───────────────────────────────┘
-                          │
-                          ▼  Weighted Least-Connections Router
-┌─────────────────────────────────────────────────────────┐
-│     Tier B: Per-MIG Endpoint Worker Shard Queues        │
-├────────────────────────────┬────────────────────────────┤
-│   Shard 0 (MIG 12 SMs)     │   Shard 1 (MIG 8 SMs)      │
-│   • Weight: 3              │   • Weight: 2              │
-│   • Bounded Queue: max=12  │   • Bounded Queue: max=12  │
-│   • Concurrency: sem=4     │   • Concurrency: sem=4     │
-└────────────────────────────┴────────────────────────────┘
+                 every 15 s: docker inspect each container
+                              │
+        ┌─────────────────────┼──────────────────────────┐
+        ▼                     ▼                          ▼
+   running                exited / dead / OOM         missing
+   (even if slow)             │                          │
+        │                     └────────────┬─────────────┘
+   left alone                              ▼
+                                   restart allowed?
+                               (3 per 10 min, 30 s apart)
+                                  │                 │
+                                 yes                no → CRITICAL error recorded
+                                  ▼                      and emailed; restarts pause
+              exited: docker restart
+              missing: recreate with start_vllm.sh
+                                  ▼
+              email with the last 40 log lines,
+              host memory, disk and power
 ```
 
-### 5.1 Tier A: Global Priority Router
-* Tasks are prioritized into `asyncio.PriorityQueue` tuples: `(priority, timestamp, task)`.
-* Priority ordering ensures that ongoing critical follow-ups (Priority 0) preempt minor background scene shifts (Priority 1) or ambient heartbeats (Priority 3).
+One recovery is handled per 15-second cycle, and a container whose state could not be read (inspect timed out) is not touched.
 
-### 5.2 Tier B: Weighted Least-Connections Router
-The router selects the optimal MIG shard using a weighted load score:
-$$\text{Load Score} = \frac{\text{In-Flight Requests} + \text{Queued Tasks}}{\text{Weight}_{\text{shard}}}$$
-* Shard 0 (12 SMs) has `weight = 3` (capacity for 4 concurrent requests).
-* Shard 1 (8 SMs) has `weight = 2` (capacity for 4 concurrent requests).
+Three rules, each learned from an incident:
+
+* **A running container is never restarted by the watchdog.** Slow responses and probe timeouts are normal under load, and restarting a loaded model costs four minutes of capacity.
+* **No Docker restart policy.** With `--restart unless-stopped`, Docker started the old container at boot one second before the GPU slices were created. It failed with "No CUDA GPUs are available", Docker restarted it forever, and `run.sh` saw a "running, still loading" container and left it alone (2026-11-20: 15 restarts, the shard never came up). Without a policy the container stays stopped at boot and `run.sh` starts a fresh one after slicing.
+* **Planned restarts are staggered.** After `maintenance_restart_interval_days` (6) of uptime a container is restarted, and the other one cannot be restarted until the first has been healthy for `maintenance_stagger_delay_sec` (1 hour).
+
+### 9.4 Emails
+`WatchdogEmailer` sends from a background thread so SMTP never blocks the loop. Every alert type has a cooldown (10 minutes; 5 for container alerts) so a persistent fault does not flood the inbox. On startup it compares a heartbeat file (`data/system_state.json`) with the host boot time to tell a clean restart, a crash, and a power cut apart, and sends a `SYSTEM_RESTART` email saying which. The daily digest (08:00) summarises uptime, analyses, errors by severity, camera decoding and container restarts for the last 24 hours.
 
 ---
 
-## 6. Automated Watchdog Sentinel & 24h Diagnostic Digest
+## 10. Reports
 
-### 6.1 Real-Time Critical Incident Dispatch
-The `WatchdogEmailer` service (`backend/services/watchdog_emailer.py`) executes non-blocking asynchronous email notifications via Gmail SMTP:
-* **`SYSTEM_RESTART`**: Notifies administrators on startup, distinguishing between clean reboots and unexpected crash recoveries.
-* **`CAMERA_BLACKOUT`**: Triggers if $>50\%$ of feeds freeze or drop for $>30\text{ seconds}$.
-* **`VLLM_CLUSTER_DOWN`**: Triggers if both MIG inference endpoints fail health checks.
-* **`STORAGE_CRITICAL`**: Triggers if disk capacity drops below $5\%$ or SQLite corruption is detected.
-* **`FATAL_EXCEPTION`**: Triggers upon unhandled pipeline crashes.
+`backend/services/reporting_service.py`, `backend/templates/report_template.html`
 
-### 6.2 Automatic Resolution Notices
-When active fault conditions clear, the watchdog automatically dispatches a green `[RESOLVED]` notice, resetting cooldown trackers.
+**Clock.** A scheduler loop checks the 6-hour slots (00, 06, 12, 18). At each slot, every window whose length divides the slot hour counted from 06:00 is due: the 6-hour report at every slot, the 12-hour at 06 and 18, the 24-hour at 06. A report already sent for a period is not sent again, and a slot can be served up to 10 minutes late.
 
-### 6.3 Executive 24-Hour System Health Digest
-* **Trigger Schedule**: Automated at **08:00 AM IST** daily.
-* **SQL Aggregation**: Compiles total uptime, completed analyses, error log severities, NVDEC vs CPU decoding ratios, MIG shard latencies, and container crash/restart events from `data/analyses.db`.
+**Building.**
+1. Read the period's analyses from SQLite.
+2. Pick the HIGH and MEDIUM events, one per camera per minute, and attach a stored frame to each. The 20 most important are kept (every HIGH before any MEDIUM) and then shown in time order. Cutting to 20 *after* sorting by time once dropped a night's HIGH events behind an afternoon of MEDIUM ones.
+3. For each camera, ask the model for a one- or two-sentence description of its period, and choose up to two pictures: alert frames first, then routine frames, then the live frame.
+4. Ask the model for the written summary.
+5. Render the Jinja2 template to HTML and convert it to PDF with WeasyPrint.
+6. Record it in the `reports` table, email it with the PDF attached and the logos inline, and delete reports beyond the newest 210.
 
-### 6.4 Autonomous Container Crash Detection & Self-Healing Loop
-RapidAlert's `SystemWatchdog` (`backend/services/watchdog.py`) executes an automated container audit every **15 seconds** via `_audit_and_heal_containers()`:
+Report text requests go straight to a model container (`_llm_text`, with the model's "thinking" output turned off), not through the scheduler queue, with short timeouts. If the model does not answer, a fixed sentence is used for that camera and a statistics-based paragraph for the summary, so a report never fails for lack of the model.
 
-1. **State Evaluation**: Dispatches `ContainerManager.inspect_container()` for each configured vLLM container (`rapidalert_vllm_0` and `rapidalert_vllm_1`).
-2. **Defect Categorization**: Identifies whether failures stem from:
-   * **`OOMKilled`**: Jetson Thor unified memory exhaustion.
-   * **`Process Crashed`**: Unexpected exit code (e.g. exit 137, 139).
-   * **`Dead / Stalled`**: Docker daemon hung or container in dead state.
-   * **`Unresponsive Endpoint`**: HTTP `/health` or `/v1/models` probe timing out despite container running.
-3. **Automated Recovery Execution**:
-   * Evaluates crash-loop backoff limits (`max_restarts = 3` per 10 minutes).
-   * If within bounds, executes non-blocking `ContainerManager.heal_container()`, attempting an in-place restart or a clean CDI capability launch.
-   * Records remediation history to SQLite table `watchdog_sanitation_log`.
-4. **Resolution Verification**:
-   * Periodically probes the container's HTTP endpoint. Once `/health` responds with HTTP 200, an automatic green `[RESOLVED]` email alert is triggered and the active incident cooldown is cleared.
+**Summary links.** `_link_summary_to_events()` turns each clock time in the written summary that is a row of the incident table into a PDF link to that row (each row carries the anchor `ev-<analysis id>`). The matching is done in code, not by the model: the prompt lists events as `HH:MM:SS CAMERA [SEV]: …` and asks for the times exactly as listed, so a time in the text either is a table row or stays plain text. `HH:MM` matches that minute's row, and when two cameras share a time the camera named before it in the sentence decides. The email body and the stored summary keep the plain text.
 
-### 6.5 Watchdog Incident Email & Diagnostic Solving Tools
-When a container crash or stall is detected, `WatchdogEmailer.send_container_crash_alert()` immediately dispatches an urgent HTML diagnostic alert:
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│ 🚨 CRITICAL INCIDENT: Container rapidalert_vllm_0 Crashed & Auto-Healed     │
-├─────────────────────────────────────────────────────────────────────────────┤
-│ Status: running (Restarted) | Exit Code: 137 (OOM) | Time: 2026-10-15 12:00 │
-│ Action Taken: Auto-Restart Successful (1/3 in current window)               │
-├─────────────────────────────────────────────────────────────────────────────┤
-│ HOST SYSTEM SNAPSHOT AT INCIDENT:                                           │
-│ • Physical RAM: 18.2 GB free / 122.8 GB total (85.2% used)                  │
-│ • Swap Usage: 0.0 GB used / 61.4 GB total                                   │
-│ • Disk Capacity: 742 GB free (68% available)                                │
-│ • Jetson Thor Power: 82.4 W                                                 │
-├─────────────────────────────────────────────────────────────────────────────┤
-│ CONTAINER STDOUT/STDERR POST-MORTEM (LAST 40 LINES):                        │
-│ [2026-10-15 11:59:58] INFO vllm.worker: Processing request req_394...       │
-│ [2026-10-15 11:59:59] torch.OutOfMemoryError: CUDA out of memory.           │
-├─────────────────────────────────────────────────────────────────────────────┤
-│ 🛠️ ACTIONABLE OPERATOR SOLVING TOOLS:                                        │
-│ • View live logs:                                                           │
-│   docker logs --tail 100 -f rapidalert_vllm_0                               │
-│ • Inspect container state:                                                  │
-│   docker inspect rapidalert_vllm_0 | jq '.[0].State'                       │
-│ • Manual restart:                                                           │
-│   docker restart rapidalert_vllm_0                                          │
-│ • Probe inference health:                                                   │
-│   curl -s http://localhost:8000/health                                      │
-│ • Re-verify Thor MIG partition:                                             │
-│   nvidia-smi mig -lgi                                                       │
-│ • Trigger Watchdog audit via REST:                                          │
-│   curl -X POST http://localhost:7000/api/watchdog/audit-containers          │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
-
-### 6.6 Container Health Metrics in Daily Executive Digest
-The daily 24h health digest automatically tallies:
-* Total container crashes and restarts per vLLM instance.
-* Crash-loop backoff events (if any occurred during the preceding 24 hours).
-* Longest unbroken container uptime streak.
-
-### 6.7 Container Management REST Endpoints
-* `GET /api/vlm/containers`: Returns live status, exit codes, OOM states, restart window counts, memory usage, and `/health` reachability for all containers.
-* `POST /api/vlm/containers/restart/{container_name}`: Forces an immediate administrative container restart, bypassing the backoff rate-limit counter.
-* `POST /api/watchdog/audit-containers`: Manually triggers the watchdog container audit and self-healing loop.
+**Pictures.** Images in the template use `width: 100%; height: auto`, so the whole frame is shown at its own shape. (A fixed height with `object-fit: cover` used to cut the per-camera pictures down to a wide strip.)
 
 ---
 
-## 7. Shift Intelligence Reporting & 69-Report Rolling Buffer
+## 11. Storage
 
-### 7.1 Automated Shift Schedule
-`ReportingService` (`backend/services/reporting_service.py`) generates multi-page executive shift intelligence PDFs at:
-* **06:00 AM IST**: Concluding the Night Shift.
-* **06:00 PM IST**: Concluding the Day Shift.
+`backend/services/storage.py` — SQLite in WAL mode with a long busy timeout, so a retention batch and a result write wait for each other instead of failing.
 
-### 7.2 Circular Buffer Management
-* Stored in `data/reports/` with naming convention `shift_report_YYYYMMDD_HHMMSS.pdf`.
-* Retains a rolling buffer of **69 reports** (~1 month of operational shift history).
-* When report #70 is generated, the oldest report is automatically purged.
-* Operators can inspect, view, and download all 69 past reports via the **Reports Archive Modal** on the dashboard.
+| Table | Contents |
+| :--- | :--- |
+| `analyses` | one row per check: camera, time, trigger mode, labels, latency, tokens, severity, the model's fields |
+| `incident_frames` | the frames of a check (480 px JPEG thumbnails) |
+| `error_logs` | recorded errors |
+| `reports` | generated reports and their email status |
+| `watchdog_sanitation_log` | watchdog repairs |
+| `admin_users`, `admin_sessions` | login state |
+
+The dashboard's alert list is separate: the alert engine keeps the latest 200 alerts in memory, so the list starts empty after a backend restart. The analyses behind those alerts are in the `analyses` table and stay in the history view and the reports.
+
+`apply_retention()` deletes by importance: frames of LOW routine checks after 36 hours (long enough to appear in a 24-hour report), frames of LOW motion checks after 72 hours, frames of anything MEDIUM/HIGH, safety-flagged or a follow-up after 90 days, and analysis text after 90 days. `prune_incident_frames()` is the hard cap (100,000 frame sets or 11.5 GB).
 
 ---
 
-## 8. Summary of Performance Metrics
+## 12. Error Handling
 
-| Subsystem | Metric | Jetson AGX Thor Performance |
-| :--- | :--- | :--- |
-| **DINOv2 Feature Extractor** | Latency per frame | **8.5 ms** (CPU / CUDA) |
-| **Cosmos Reason2 8B Inference** | 4-Frame Temporal Latency | **1.35 s – 1.85 s** (NVFP4 on MIG) |
-| **Direct Hardware HLS Stream** | Client-side playback | **30 FPS** @ 0% Server CPU |
-| **MIG Ingestion Parallelism** | Concurrent VLM Streams | **8 Active Requests** (4 per MIG shard) |
-| **Camera Ingest Capacity** | Stream Concurrency | **7× 1080p Streams** simultaneously |
-| **Container Watchdog Audit** | Polling Cadence | **15.0 s** continuous health loop |
-| **Container Mean Time to Detect (MTTD)** | Failure Detection Delay | **< 15.0 s** |
-| **Container Mean Time to Recover (MTTR)** | Auto-Restart & Readiness | **8.0 s – 14.0 s** (In-Place Docker Restart) |
-| **Crash-Loop Guardrail** | Backoff Threshold | **Max 3 restarts** in 10-min window |
-| **Watchdog Alert Dispatch** | Mean Notification Delay | **< 1.5 s** via Async SMTP |
+`backend/core/error_tracker.py`
+
+Every `capture_error` / `capture_exception` call records the message, component, camera, the effect on the system, severity and stack trace, and writes it to memory (last 300), `logs/errors.log`, the `error_logs` table and stdout (which systemd sends to the journal). `CRITICAL` and `FATAL` are emailed.
+
+`_install_crash_logging()` in `backend/main.py` adds the catch-alls: `threading.excepthook` (component `Thread`), the asyncio loop's exception handler (`AsyncLoop`), and a FastAPI handler for unhandled exceptions (`API`) that also returns the reason to the dashboard as `{"detail": "Server error in <path>: <type>: <message>"}`.
+
+**Atomic config writes.** `atomic_write_json()` in `backend/core/config.py` writes to `<file>.tmp`, flushes, `fsync`s and renames. Before this, the camera-file watcher could read `cameras.json` halfway through a save and report a JSON error on every camera add.
+
+---
+
+## 13. Network
+
+`backend/services/network_service.py` drives NetworkManager through `nmcli`.
+
+The radio is one device: hotspot or client. In `auto` mode, `_enforce_auto_failover()` runs every 10 s:
+
+1. If Ethernet has internet: make sure the hotspot is up, and stop. The Wi-Fi network joined from the dashboard (`wifi_client_ssid`) stays saved but is not used.
+2. Otherwise, if the radio is connected to that saved network, leave it there.
+3. Otherwise the hotspot is up. If a network is saved and nobody is connected to the hotspot, the join is retried now and then; if it fails the hotspot comes straight back.
+
+A Wi-Fi network that NetworkManager joined by itself (an old saved one) does not count: only the one the operator chose keeps the radio off the hotspot.
+
+`_check_ethernet_internet()` asks NetworkManager for the wired port's own connectivity state (`full` means internet), and falls back to a ping through that interface when the state is unknown. The answer is debounced: 2 good checks to switch to "has internet", 3 bad ones to switch away. An unplugged cable counts immediately.
+
+**Camera scanner** (`backend/services/rtsp_scanner.py`). `normalize_subnet()` turns what the operator typed into a network and rejects IPv6 and anything larger than a /22. `full_scan()` combines ONVIF discovery with a port probe, then inspects only addresses inside that network. For Hikvision devices it authenticates with digest auth, reads channel names from `/ISAPI/ContentMgmt/InputProxy/channels` (recorders) or `/ISAPI/System/Video/inputs/channels`, and builds the RTSP addresses.
+
+**Site notes** (machine settings, not in the repository): at the first site the cameras and recorders sit on a flat network spanning `192.168.0.x`–`192.168.7.x` while the Thor gets a `/24` address, so an on-link route for `192.168.0.0/21` was added to the wired NetworkManager profile. The Wi-Fi country is set by `scripts/setup_network_identity.sh`.
+
+---
+
+## 14. Security Notes
+
+* Admin passwords are stored as PBKDF2-HMAC-SHA256 (100,000 iterations, 32-byte salt); sessions are random tokens with a 24-hour life, kept in SQLite; 5 failed logins in 60 s lock that client out.
+* A default admin account is created when none exists. Change its password after installation.
+* Some state-changing routes are not behind the admin login (see the README's API table), and camera logins are stored inside the RTSP addresses in `config/cameras.json`. The dashboard is meant for a trusted network.
+
+---
+
+## 15. Measured Performance
+
+Site deployment, 2026-11-21, 24 cameras, over a 6-hour window (about 1,450 trigger checks and 1,360 routine checks):
+
+| Measure | Median | 95th percentile |
+| :--- | :---: | :---: |
+| Model time, routine check (4 frames, about 3,000 prompt tokens) | 10.7 s | 15.2 s |
+| Model time, trigger (5 frames, about 3,550 prompt tokens) | 13.5 s | 17.5 s |
+| Trigger to stored result | 18.9 s | 30.7 s |
+
+Trigger-to-result includes the deliberate 5 s wait for the "after" frames and any time spent queued. With four requests in flight across the two containers, the model is the limit: adding cameras lengthens the queue, not the per-request time.
+
+| Fixed figure | Value |
+| :--- | :--- |
+| Analysis ingest | 5 fps per camera, 20 s of history |
+| Trigger sampling | every 1.5 s, all cameras in one batch |
+| Trigger cooldown | 15 s per camera |
+| Model concurrency | 2 per container, 4 in total |
+| Model container start | about 4 minutes each, started one after another |
+| Backend restart | about 30 s of dashboard downtime; containers keep running |
+| Watchdog cycle | 15 s |
