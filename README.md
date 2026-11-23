@@ -94,7 +94,7 @@ One Python process (FastAPI on uvicorn, port 7000) runs everything except the mo
 ## 🧠 Analysis Pipeline
 
 ### Tier 1: Scene Trigger (DINOv2)
-* **Model**: `facebook/dinov2-small` on the GPU.
+* **Model**: `facebook/dinov2-small` on the GPU, loaded from the copy on disk (no internet needed at start-up; if loading fails it is retried every minute).
 * **How it runs**: every `semantic_interval` seconds (1.5 s on site) the newest frame of every camera goes through the model in **one batch**.
 * **Drift**: one minus the cosine similarity between a camera's current embedding and its **previous sample** (not a long-term baseline).
 * **Thresholds** (system-wide defaults, overridable per camera with `major_threshold` / `minor_threshold`):
@@ -248,17 +248,22 @@ The rule is checked every 10 seconds. "Ethernet has internet" is NetworkManager'
 | Camera has no new frame for 15 s | warning in the error list; the camera connection recycles itself |
 | Half or more of the cameras stale (at least 2) | `CAMERA_BLACKOUT` email, and a `[RESOLVED]` email when they return |
 | Disk below 5% free | `STORAGE_CRITICAL` email, resolved at 10% |
-| Model container **crashed, exited or missing** | restarted or recreated, with an email containing the last 40 log lines and host memory/disk figures |
+| Model container **crashed, exited or missing** | restarted or recreated; one email when it goes down (with the cause read from its log), one when it is serving again |
 | Stray processes from an earlier run | cleaned up every 30 s |
 | Containers up for 6 days | planned restart, one container at a time, the second at least 1 hour after the first is healthy again |
 | `daily_digest_hour` (08:00) | 24-hour health digest email |
 
 Rules worth knowing:
 * The watchdog **never restarts a running container** because it is slow or a probe timed out. Only a container that died on its own is restarted.
-* At most 3 restarts per container in 10 minutes, and at least 30 seconds apart. Past that, restarting pauses and a `CRITICAL` error is recorded (and emailed).
+* At most 3 restarts per container in 10 minutes, and at least 30 seconds apart. If three in a row do not bring it back, one "not recovered, action needed" email is sent and restarts slow to one every 30 minutes.
 * Containers have **no Docker restart policy**, on purpose: with one, Docker started them at boot before the GPU slices existed and they failed forever. `run.sh` starts them after slicing.
 * A restart of the backend or of the Thor sends a `SYSTEM_RESTART` email, which says whether the previous shutdown was clean.
-* Each kind of alert is sent at most once per 10 minutes (5 minutes for container alerts).
+* **One email per incident, not per retry.** A container that is down produces: one email when it goes down, one if it cannot be recovered automatically, a reminder every 6 hours while it stays down, and one when it is serving again. "Serving again" means the model answers, not that Docker accepted a restart. The open incident is kept in `data/watchdog_incidents.json`, so a backend restart neither repeats nor loses these emails.
+* **The cause is in the email.** The container's log is checked for known failures (GPU slice unusable, no GPU visible, out of memory, cache memory, port in use, model files missing). An unknown failure quotes the last error line instead of guessing.
+* A fault that keeps repeating is emailed less and less often (after 10 minutes, then 20, 40 ... up to 6 hours).
+* An email that cannot be sent is retried for about 33 minutes, so a network that comes up late does not lose it.
+* The start-up email waits for the clock to be set from a time server (the Thor keeps no time without power), and tells a host reboot from a service restart by the kernel's boot id.
+* If `rapidalert_vllm_1` fails with "CUDA device busy or unavailable", its GPU slice is faulty: `sudo ./scripts/recreate_gpu_slice.sh` recreates it without a reboot (it restarts the backend).
 
 Emails go through Gmail SMTP using `report_sender_email` / `report_sender_password`, to `watchdog_email_recipients` (falling back to `report_email_recipients`).
 

@@ -27,6 +27,9 @@ class WatchdogEmailer:
     Automated watchdog email dispatcher with rate-limiting, deduplication,
     and 24-hour system health diagnostic compilation.
     """
+    REPEAT_QUIET_RESET_SEC = 3600.0     # a fault not seen for this long counts as new again
+    REPEAT_MAX_WAIT_SEC = 6 * 3600.0    # longest wait between two mails about the same repeating fault
+
     def __init__(
         self,
         db_path: Path = DATABASE_PATH,
@@ -49,6 +52,8 @@ class WatchdogEmailer:
         # Active incident states for resolution alerts: {incident_key: bool}
         self._active_incidents: dict[str, bool] = {}
         self._last_daily_digest_date: Optional[str] = None
+        # Repeat bookkeeping per alert key, for the growing wait between mails of the same fault.
+        self._repeat_state: dict[str, dict] = {}
         self._start_time = time.monotonic()
         self._boot_wall_time = time.time()
 
@@ -62,6 +67,14 @@ class WatchdogEmailer:
         except Exception:
             return time.time()
 
+    @staticmethod
+    def get_boot_id() -> str:
+        """The kernel's id for the current boot (new on every boot, independent of the clock)."""
+        try:
+            return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        except Exception:
+            return ""
+
     def check_and_alert_prior_crash(self) -> None:
         """
         Audits the previous system run state on startup.
@@ -69,13 +82,52 @@ class WatchdogEmailer:
           1. Physical Thor hardware rebooted / power outage occurred
           2. RapidAlert process crashed or was terminated unexpectedly
           3. RapidAlert or Thor underwent a planned/graceful restart
+
+        The previous state is read here, at once (the heartbeat overwrites the file within
+        seconds). The mail itself is composed in a background thread once the system clock has been
+        set from a time server: the Thor has no battery-backed clock, so after a power loss it
+        starts with the time of the last shutdown, and a mail composed then reported the outage as
+        a 9-second downtime stamped with Saturday's date (2026-11-23).
         """
+        prior_state = {}
         try:
-            prior_state = {}
             if self.state_file.exists():
                 with open(self.state_file, "r") as f:
                     prior_state = json.load(f)
+        except Exception as exc:
+            print(f"[WatchdogEmailer] ⚠️ Could not read the previous run state: {exc}")
+        try:
+            now_ts = time.time()
+            self.state_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.state_file, "w") as f:
+                json.dump({
+                    "status": "RUNNING",
+                    "pid": os.getpid(),
+                    "boot_wall_time": self._boot_wall_time,
+                    "boot_time_str": datetime.fromtimestamp(self._boot_wall_time).strftime("%d %b %Y %H:%M:%S IST"),
+                    "last_heartbeat": now_ts,
+                    "last_heartbeat_str": datetime.fromtimestamp(now_ts).strftime("%d %b %Y %H:%M:%S IST"),
+                    "host_boot_ts": self.get_host_boot_time(),
+                    "boot_id": self.get_boot_id(),
+                }, f, indent=2)
+        except Exception as exc:
+            print(f"[WatchdogEmailer] ⚠️ Error recording the running state: {exc}")
+        threading.Thread(target=self._startup_audit, args=(prior_state,), daemon=True,
+                         name="watchdog-startup-audit").start()
 
+    CLOCK_SYNC_MAX_WAIT_SEC = 600.0    # how long the startup mail waits for the clock to be set
+
+    def _startup_audit(self, prior_state: dict) -> None:
+        clock_ok = self._clock_synced()
+        if not clock_ok:
+            print("[WatchdogEmailer] ⏳ System clock not yet set from a time server; holding the startup mail until it is")
+            t_wait = time.monotonic()
+            while not clock_ok and time.monotonic() - t_wait < self.CLOCK_SYNC_MAX_WAIT_SEC:
+                time.sleep(5)
+                clock_ok = self._clock_synced()
+            print(f"[WatchdogEmailer] {'✅ Clock set' if clock_ok else '⚠️ Clock still not set'} after {time.monotonic() - t_wait:.0f}s; composing the startup mail")
+        clock_note = "" if clock_ok else " NOTE: the system clock could not be set from a time server, so the times in this mail may be wrong."
+        try:
             host_boot_ts = self.get_host_boot_time()
             now_ts = time.time()
             prior_hb = prior_state.get("last_heartbeat", prior_state.get("boot_wall_time", now_ts))
@@ -85,7 +137,14 @@ class WatchdogEmailer:
 
             # Check if host rebooted
             prior_host_boot = prior_state.get("host_boot_ts", 0)
-            host_rebooted = (prior_host_boot > 0 and abs(host_boot_ts - prior_host_boot) > 15.0) or (host_boot_ts > (prior_hb - 10.0))
+            # The kernel's boot id changes on every boot and does not depend on the clock. Comparing
+            # boot TIMES misfires after a power loss: the previous run recorded its boot time with
+            # the stale clock, so a plain service restart later looked like a host reboot.
+            prior_boot_id = prior_state.get("boot_id")
+            if prior_boot_id:
+                host_rebooted = prior_boot_id != self.get_boot_id()
+            else:
+                host_rebooted = (prior_host_boot > 0 and abs(host_boot_ts - prior_host_boot) > 15.0) or (host_boot_ts > (prior_hb - 10.0))
 
             if prior_state.get("status") == "RUNNING":
                 # Abrupt termination without clean shutdown
@@ -95,7 +154,7 @@ class WatchdogEmailer:
                     msg = (
                         f"RapidAlert detected an abrupt physical host power outage / system reboot. "
                         f"The host restarted at {datetime.fromtimestamp(host_boot_ts).strftime('%d %b %Y %H:%M:%S IST')}. "
-                        f"Estimated offline downtime: {downtime_str}. Surveillance streams and VLM models have been automatically restored."
+                        f"Estimated offline downtime: {downtime_str}. The service has started again; separate mails report any part that does not come back.{clock_note}"
                     )
                     remed = "Check facility UPS battery backup and main power circuit. Ensure uninterrupted power supply."
                     severity = "CRITICAL"
@@ -197,22 +256,8 @@ class WatchdogEmailer:
                     cooldown_sec=0.0,
                 )
 
-            # Record current active running state
-            self.state_file.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.state_file, "w") as f:
-                json.dump({
-                    "status": "RUNNING",
-                    "pid": os.getpid(),
-                    "boot_wall_time": self._boot_wall_time,
-                    "boot_time_str": datetime.fromtimestamp(self._boot_wall_time).strftime("%d %b %Y %H:%M:%S IST"),
-                    "last_heartbeat": now_ts,
-                    "last_heartbeat_str": datetime.fromtimestamp(now_ts).strftime("%d %b %Y %H:%M:%S IST"),
-                    "host_boot_ts": host_boot_ts,
-                }, f, indent=2)
-
         except Exception as exc:
             print(f"[WatchdogEmailer] ⚠️ Error auditing startup / crash state: {exc}")
-            print(f"[WatchdogEmailer] ⚠️ Error auditing prior crash state: {exc}")
 
     def heartbeat_tick(self) -> None:
         """Periodically records heartbeat timestamp to sentinel file."""
@@ -289,6 +334,45 @@ class WatchdogEmailer:
             cfg.get("report_email_recipients", ["pandalavacarji@gmail.com", "reportsclove@gmail.com"])
         )
 
+    # Seconds to wait before each further attempt when a mail cannot be sent (about 33 minutes in
+    # all). On 2026-11-23 the power-outage mail was tried once, 50 s after power-up, before the
+    # network switch had finished starting, and was never tried again - so nobody was told.
+    _SEND_RETRY_DELAYS = (20, 60, 120, 300, 600, 900)
+
+    def _smtp_send(self, msg: EmailMessage, sender_email: str, sender_password: str,
+                   ok_msg: str, fail_msg: str, timeout: int = 25) -> bool:
+        """Send one mail, retrying while the network or the mail server is unreachable.
+        Runs in the caller's background thread, so the waits block nothing else."""
+        delays = self._SEND_RETRY_DELAYS
+        for attempt in range(len(delays) + 1):
+            try:
+                with smtplib.SMTP("smtp.gmail.com", 587, timeout=timeout) as smtp:
+                    smtp.ehlo()
+                    smtp.starttls()
+                    smtp.ehlo()
+                    smtp.login(sender_email, sender_password)
+                    smtp.send_message(msg)
+                print(f"[WatchdogEmailer] {ok_msg}" + (f" (after {attempt} retr{'y' if attempt == 1 else 'ies'})" if attempt else ""))
+                return True
+            except Exception as exc:
+                if attempt >= len(delays):
+                    print(f"[WatchdogEmailer] ❌ {fail_msg}: {exc} (gave up after {attempt + 1} attempts)")
+                    return False
+                print(f"[WatchdogEmailer] ❌ {fail_msg}: {exc} (attempt {attempt + 1}; retrying in {delays[attempt]}s)")
+                time.sleep(delays[attempt])
+        return False
+
+    @staticmethod
+    def _clock_synced() -> bool:
+        """True when the system clock has been set from a time server (or this cannot be checked)."""
+        try:
+            import subprocess
+            out = subprocess.run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"],
+                                 capture_output=True, text=True, timeout=4).stdout.strip().lower()
+            return out != "no"
+        except Exception:
+            return True
+
     # ════════════════════════════════════════════════════════════
     #  1. Real-Time Severe Incident Alerting
     # ════════════════════════════════════════════════════════════
@@ -327,14 +411,31 @@ class WatchdogEmailer:
         event_key = self._event_key(event_type, title)
 
         with self._lock:
+            # A fault that keeps repeating is mailed less and less often: the wait doubles each time
+            # (10 min, 20, 40 ... up to 6 h) and starts over after an hour without it. A fixed
+            # 10-minute cooldown meant one mail every 10 minutes for as long as a fault lasted.
+            rep = self._repeat_state.setdefault(event_key, {"mails": 0, "last_seen": now, "suppressed": 0})
+            if now - rep["last_seen"] > self.REPEAT_QUIET_RESET_SEC:
+                rep["mails"] = 0
+                rep["suppressed"] = 0
+            rep["last_seen"] = now
+            escalating = event_type in ("FATAL_EXCEPTION", "CRITICAL_FAULT")
+            wait_sec = min(cooldown_sec * (2 ** max(0, rep["mails"] - 1)), self.REPEAT_MAX_WAIT_SEC) if escalating else cooldown_sec
+
             # None (not 0.0) for "never sent": time.monotonic() counts from boot, so comparing
             # against 0.0 suppressed every first alert for `cooldown_sec` after a host reboot.
             last_sent = self._sent_alerts.get(event_key)
-            if last_sent is not None and now - last_sent < cooldown_sec:
-                print(f"[WatchdogEmailer] ⏳ Suppressed duplicate alert '{event_key}' (cooldown: {int(cooldown_sec - (now - last_sent))}s remaining)")
+            if last_sent is not None and now - last_sent < wait_sec:
+                rep["suppressed"] += 1
+                print(f"[WatchdogEmailer] ⏳ Suppressed duplicate alert '{event_key}' (cooldown: {int(wait_sec - (now - last_sent))}s remaining)")
                 return False
             self._sent_alerts[event_key] = now
             self._active_incidents[event_key] = True
+            if escalating and rep["suppressed"]:
+                details = dict(details or {})
+                details["Repeats since the last mail"] = f"{rep['suppressed']} more occurrence(s) of this fault were not mailed"
+            rep["mails"] += 1
+            rep["suppressed"] = 0
 
         # Dispatch in background thread
         threading.Thread(
@@ -351,11 +452,14 @@ class WatchdogEmailer:
         title: str,
         message: str,
         details: Optional[dict] = None,
+        force: bool = False,
     ) -> bool:
-        """Sends a green [RESOLVED] email when a critical incident condition clears."""
+        """Sends a green [RESOLVED] email when a critical incident condition clears.
+        `force` sends it even if this process did not send the alert itself (the caller keeps its
+        own record of the open incident, which survives a backend restart; this one does not)."""
         event_key = self._event_key(event_type, title)
         with self._lock:
-            if not self._active_incidents.get(event_key, False):
+            if not force and not self._active_incidents.get(event_key, False):
                 return False  # Was not actively alerted
             self._active_incidents[event_key] = False
             self._sent_alerts.pop(event_key, None)
@@ -378,14 +482,20 @@ class WatchdogEmailer:
         container_logs: Optional[str] = None,
         solving_tools: Optional[dict] = None,
         cooldown_sec: float = 300.0,
+        stage: str = "down",
+        diagnosis: Optional[dict] = None,
     ) -> bool:
         """
-        Dispatches an immediate high-priority executive alert when a container crash is detected
-        and automated self-healing restart is performed.
-        Includes full container logs and copy-pasteable operator solving tools.
+        Mail about a model container that is down. The watchdog decides WHEN (once when it goes
+        down, once if it cannot be recovered automatically, a reminder every few hours while it
+        stays down); this builds and sends the mail for that `stage`:
+          "down"        - the container stopped; a restart was started (not yet a recovery)
+          "unrecovered" - several restarts did not bring it back; someone has to act
+          "reminder"    - still down
+        `diagnosis` is ContainerManager.diagnose_crash(): the cause read from the container's log.
         """
         now = time.monotonic()
-        event_key = f"CONTAINER_CRASH_{container_name}"
+        event_key = f"CONTAINER_CRASH_{container_name}" if stage == "down" else f"CONTAINER_CRASH_{container_name}_{stage}"
 
         with self._lock:
             last_sent = self._sent_alerts.get(event_key)
@@ -397,7 +507,7 @@ class WatchdogEmailer:
 
         threading.Thread(
             target=self._send_container_crash_alert_sync,
-            args=(container_name, port, crash_reason, action_taken, details, container_logs, solving_tools),
+            args=(container_name, port, crash_reason, action_taken, details, container_logs, solving_tools, stage, diagnosis),
             daemon=True,
             name=f"watchdog-container-crash-{container_name}"
         ).start()
@@ -412,7 +522,34 @@ class WatchdogEmailer:
         details: Optional[dict],
         container_logs: Optional[str],
         solving_tools: Optional[dict],
+        stage: str = "down",
+        diagnosis: Optional[dict] = None,
     ) -> None:
+        import html as _html
+        diagnosis = diagnosis if isinstance(diagnosis, dict) else {}
+        cause = str(diagnosis.get("cause") or "Not identified from the container log.")
+        advice = str(diagnosis.get("advice") or "")
+        evidence = str(diagnosis.get("evidence") or "")
+        kernel_faults = str(diagnosis.get("kernel_gpu_faults") or "")
+        stage_text = {
+            "down": ("🚨 MODEL CONTAINER DOWN", f"Model container down: {container_name}",
+                     "is DOWN",
+                     "This mail is sent once for this incident. You will get one more mail when the container is "
+                     "serving again, or if it cannot be brought back automatically."),
+            "unrecovered": ("⛔ NOT RECOVERED — ACTION NEEDED", f"Model container NOT recovered: {container_name}",
+                            "could NOT be recovered automatically — action needed",
+                            "Automatic restarts have not brought it back. It will be retried slowly (about every "
+                            "30 minutes) and you will get a mail when it is serving again, plus a reminder every "
+                            "few hours while it stays down."),
+            "reminder": ("⏰ STILL DOWN", f"Model container still down: {container_name}",
+                         "is STILL down",
+                         "Reminder: this container has not served since the incident began. You will get a mail "
+                         "when it is serving again."),
+        }.get(stage)
+        if stage_text is None:
+            stage_text = ("🚨 MODEL CONTAINER DOWN", f"Model container down: {container_name}", "is DOWN", "")
+        badge_text, heading_text, subject_tail, footer_note = stage_text
+
         recipients = self._get_recipients()
         if not recipients:
             return
@@ -430,8 +567,17 @@ class WatchdogEmailer:
         table_rows = [
             f"<tr><td style='padding: 6px 10px; font-weight: 700; color: #475569; width: 35%; border-bottom: 1px solid #e2e8f0;'>Container</td><td style='padding: 6px 10px; color: #0f172a; font-family: monospace; font-weight: 700; border-bottom: 1px solid #e2e8f0;'>{container_name}</td></tr>",
             f"<tr><td style='padding: 6px 10px; font-weight: 700; color: #475569; border-bottom: 1px solid #e2e8f0;'>Service Port</td><td style='padding: 6px 10px; color: #0f172a; font-family: monospace; border-bottom: 1px solid #e2e8f0;'>http://localhost:{port}</td></tr>",
-            f"<tr><td style='padding: 6px 10px; font-weight: 700; color: #475569; border-bottom: 1px solid #e2e8f0;'>Failure Diagnosis</td><td style='padding: 6px 10px; color: #b91c1c; font-weight: 700; font-family: monospace; border-bottom: 1px solid #e2e8f0;'>{crash_reason}</td></tr>",
-            f"<tr><td style='padding: 6px 10px; font-weight: 700; color: #475569; border-bottom: 1px solid #e2e8f0;'>Self-Healing Action</td><td style='padding: 6px 10px; color: #166534; font-weight: 700; font-family: monospace; border-bottom: 1px solid #e2e8f0;'>{action_taken}</td></tr>",
+            f"<tr><td style='padding: 6px 10px; font-weight: 700; color: #475569; border-bottom: 1px solid #e2e8f0;'>What happened</td><td style='padding: 6px 10px; color: #b91c1c; font-weight: 700; font-family: monospace; border-bottom: 1px solid #e2e8f0;'>{_html.escape(str(crash_reason))}</td></tr>",
+            f"<tr><td style='padding: 6px 10px; font-weight: 700; color: #475569; border-bottom: 1px solid #e2e8f0;'>Diagnosed cause</td><td style='padding: 6px 10px; color: #b91c1c; font-weight: 700; border-bottom: 1px solid #e2e8f0;'>{_html.escape(cause)}</td></tr>",
+        ]
+        if evidence:
+            table_rows.append(f"<tr><td style='padding: 6px 10px; font-weight: 700; color: #475569; border-bottom: 1px solid #e2e8f0;'>Evidence (container log)</td><td style='padding: 6px 10px; color: #0f172a; font-family: monospace; font-size: 10.5px; border-bottom: 1px solid #e2e8f0;'>{_html.escape(evidence)}</td></tr>")
+        if kernel_faults:
+            table_rows.append(f"<tr><td style='padding: 6px 10px; font-weight: 700; color: #475569; border-bottom: 1px solid #e2e8f0;'>Evidence (kernel)</td><td style='padding: 6px 10px; color: #0f172a; font-family: monospace; font-size: 10.5px; border-bottom: 1px solid #e2e8f0;'>{_html.escape(kernel_faults)}</td></tr>")
+        if advice:
+            table_rows.append(f"<tr><td style='padding: 6px 10px; font-weight: 700; color: #475569; border-bottom: 1px solid #e2e8f0;'>What to do</td><td style='padding: 6px 10px; color: #9a3412; font-weight: 700; border-bottom: 1px solid #e2e8f0;'>{_html.escape(advice)}</td></tr>")
+        table_rows += [
+            f"<tr><td style='padding: 6px 10px; font-weight: 700; color: #475569; border-bottom: 1px solid #e2e8f0;'>Action taken</td><td style='padding: 6px 10px; color: #0f172a; font-weight: 700; border-bottom: 1px solid #e2e8f0;'>{_html.escape(str(action_taken))}</td></tr>",
             f"<tr><td style='padding: 6px 10px; font-weight: 700; color: #475569; border-bottom: 1px solid #e2e8f0;'>System Uptime</td><td style='padding: 6px 10px; color: #0f172a; font-family: monospace; border-bottom: 1px solid #e2e8f0;'>{uptime_str}</td></tr>",
         ]
         if details:
@@ -469,10 +615,10 @@ class WatchdogEmailer:
             <div style='margin-top: 16px;'>
                 <div style='display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;'>
                     <span style='font-size: 11px; font-weight: 800; color: #b91c1c; text-transform: uppercase;'>
-                        📋 Captured Container Diagnostics & Trace (docker logs --tail 40 {container_name})
+                        📋 Last lines of the container log (docker logs --tail 40 {container_name})
                     </span>
                 </div>
-                <pre style='background: #09090b; color: #f87171; padding: 12px; border-radius: 6px; font-size: 10px; line-height: 1.4; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; border: 1px solid #27272a; max-height: 320px;'>{trimmed_logs}</pre>
+                <pre style='background: #09090b; color: #f87171; padding: 12px; border-radius: 6px; font-size: 10px; line-height: 1.4; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; border: 1px solid #27272a; max-height: 320px;'>{_html.escape(trimmed_logs)}</pre>
             </div>
             """
 
@@ -484,18 +630,19 @@ class WatchdogEmailer:
         <!-- Header -->
         <div style='background: linear-gradient(135deg, #7f1d1d 0%, #991b1b 50%, #450a0a 100%); padding: 22px 24px; color: #ffffff;'>
             <div style='display: flex; justify-content: space-between; align-items: center;'>
-                <span style='font-size: 10px; font-weight: 800; background: #fee2e2; color: #991b1b; padding: 3px 8px; border-radius: 4px; letter-spacing: 0.5px;'>🚨 CONTAINER CRASH & AUTO-RECOVERY</span>
+                <span style='font-size: 10px; font-weight: 800; background: #fee2e2; color: #991b1b; padding: 3px 8px; border-radius: 4px; letter-spacing: 0.5px;'>{badge_text}</span>
                 <span style='font-size: 11px; color: #fca5a5;'>{ts_str}</span>
             </div>
-            <h1 style='margin: 10px 0 4px 0; font-size: 19px; font-weight: 800; color: #ffffff;'>vLLM Container Crash & Self-Healing: {container_name}</h1>
+            <h1 style='margin: 10px 0 4px 0; font-size: 19px; font-weight: 800; color: #ffffff;'>{heading_text}</h1>
             <div style='font-size: 12px; color: #fecaca;'>Target Port: <strong>{port}</strong> • Platform: NVIDIA Thor MIG Cluster</div>
         </div>
 
         <!-- Body -->
         <div style='padding: 22px 24px;'>
             <div style='font-size: 13px; color: #1e293b; line-height: 1.5; margin-bottom: 16px;'>
-                The Sentry background watchdog detected an unexpected crash or unresponsiveness in vLLM inference container <strong>{container_name}</strong>.
-                The automated self-healing supervisor executed immediate remediation: <strong>{action_taken}</strong>.
+                Model container <strong>{container_name}</strong> {_html.escape(subject_tail)}.
+                <strong>Cause:</strong> {_html.escape(cause)}<br><br>
+                {_html.escape(footer_note)}
             </div>
 
             <!-- Details Table -->
@@ -522,30 +669,26 @@ class WatchdogEmailer:
 </html>"""
 
         msg = EmailMessage()
-        msg["Subject"] = f"🚨 [THE SENTRY CRITICAL] Container {container_name} Crash Detected & Auto-Restarted — {ts_str}"
+        msg["Subject"] = f"{badge_text.split(' ')[0]} [THE SENTRY] Container {container_name} {subject_tail} — {ts_str}"
         msg["From"] = sender_email
         msg["To"] = ", ".join(recipients)
         msg.set_content(
-            f"The Sentry Alert: Container {container_name} Crash Detected\n"
+            f"The Sentry: container {container_name} {subject_tail}\n"
             f"Time: {ts_str}\n"
-            f"Failure: {crash_reason}\n"
-            f"Action: {action_taken}\n"
+            f"What happened: {crash_reason}\n"
+            f"Diagnosed cause: {cause}\n"
+            + (f"Evidence: {evidence}\n" if evidence else "")
+            + (f"What to do: {advice}\n" if advice else "")
+            + f"Action taken: {action_taken}\n"
+            f"{footer_note}\n"
             f"Port: {port}\n"
             f"Uptime: {uptime_str}\n\n"
             f"Review dashboard at http://localhost:7000"
         )
         msg.add_alternative(html_body, subtype="html")
 
-        try:
-            with smtplib.SMTP("smtp.gmail.com", 587, timeout=25) as smtp:
-                smtp.ehlo()
-                smtp.starttls()
-                smtp.ehlo()
-                smtp.login(sender_email, sender_password)
-                smtp.send_message(msg)
-            print(f"[WatchdogEmailer] 📨 Container crash alert email dispatched successfully to: {recipients}")
-        except Exception as exc:
-            print(f"[WatchdogEmailer] ❌ Failed to dispatch container crash email: {exc}")
+        self._smtp_send(msg, sender_email, sender_password,
+                        ok_msg=f"📨 Container crash alert email dispatched successfully to: {recipients}", fail_msg="Failed to dispatch container crash email", timeout=25)
 
     def _send_critical_alert_sync(
         self,
@@ -666,16 +809,8 @@ class WatchdogEmailer:
         msg.set_content(f"The Sentry System Event: {title}\nTime: {ts_str}\n\n{message}\n\nUptime: {uptime_str}")
         msg.add_alternative(html_body, subtype="html")
 
-        try:
-            with smtplib.SMTP("smtp.gmail.com", 587, timeout=25) as smtp:
-                smtp.ehlo()
-                smtp.starttls()
-                smtp.ehlo()
-                smtp.login(sender_email, sender_password)
-                smtp.send_message(msg)
-            print(f"[WatchdogEmailer] 📨 System event email dispatched successfully to: {recipients}")
-        except Exception as exc:
-            print(f"[WatchdogEmailer] ❌ Failed to dispatch email: {exc}")
+        self._smtp_send(msg, sender_email, sender_password,
+                        ok_msg=f"📨 System event email dispatched successfully to: {recipients}", fail_msg="Failed to dispatch email", timeout=25)
 
     def _send_resolution_alert_sync(
         self,
@@ -722,16 +857,8 @@ class WatchdogEmailer:
         msg.set_content(f"Resolved: {title}\nTime: {ts_str}\n\n{message}")
         msg.add_alternative(html_body, subtype="html")
 
-        try:
-            with smtplib.SMTP("smtp.gmail.com", 587, timeout=20) as smtp:
-                smtp.ehlo()
-                smtp.starttls()
-                smtp.ehlo()
-                smtp.login(sender_email, sender_password)
-                smtp.send_message(msg)
-            print(f"[WatchdogEmailer] ✅ Incident resolution email sent to: {recipients}")
-        except Exception as exc:
-            print(f"[WatchdogEmailer] ❌ Resolution email dispatch failed: {exc}")
+        self._smtp_send(msg, sender_email, sender_password,
+                        ok_msg=f"✅ Incident resolution email sent to: {recipients}", fail_msg="Resolution email dispatch failed", timeout=20)
 
     # ════════════════════════════════════════════════════════════
     #  2. Automated 24-Hour System Health & Diagnostics Digest
@@ -1017,13 +1144,5 @@ class WatchdogEmailer:
         msg.set_content(f"The Sentry 24-Hour System Health Digest for {date_str}\nUptime: {summary['uptime']}\nTotal Errors: {total_errs}\nAI Analyses: {summary['total_analyses_24h']}")
         msg.add_alternative(html_body, subtype="html")
 
-        try:
-            with smtplib.SMTP("smtp.gmail.com", 587, timeout=25) as smtp:
-                smtp.ehlo()
-                smtp.starttls()
-                smtp.ehlo()
-                smtp.login(sender_email, sender_password)
-                smtp.send_message(msg)
-            print(f"[WatchdogEmailer] 📊 Daily health digest email dispatched to: {recipients}")
-        except Exception as exc:
-            print(f"[WatchdogEmailer] ❌ Daily digest email dispatch failed: {exc}")
+        self._smtp_send(msg, sender_email, sender_password,
+                        ok_msg=f"📊 Daily health digest email dispatched to: {recipients}", fail_msg="Daily digest email dispatch failed", timeout=25)

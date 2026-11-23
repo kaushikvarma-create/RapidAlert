@@ -256,7 +256,11 @@ Three rules, each learned from an incident:
 * **Planned restarts are staggered.** After `maintenance_restart_interval_days` (6) of uptime a container is restarted, and the other one cannot be restarted until the first has been healthy for `maintenance_stagger_delay_sec` (1 hour).
 
 ### 9.4 Emails
-`WatchdogEmailer` sends from a background thread so SMTP never blocks the loop. Every alert type has a cooldown (10 minutes; 5 for container alerts) so a persistent fault does not flood the inbox. On startup it compares a heartbeat file (`data/system_state.json`) with the host boot time to tell a clean restart, a crash, and a power cut apart, and sends a `SYSTEM_RESTART` email saying which. The daily digest (08:00) summarises uptime, analyses, errors by severity, camera decoding and container restarts for the last 24 hours.
+`WatchdogEmailer` sends from a background thread so SMTP never blocks the loop, and retries a failed send for about 33 minutes (`_SEND_RETRY_DELAYS`).
+
+Container faults are mailed per **incident**, tracked by the watchdog in `_container_incidents` (saved to `data/watchdog_incidents.json`): "down" once, "not recovered" once after `MAX_FAST_ATTEMPTS` (3) failed restarts, a reminder every `REMINDER_SEC` (6 h), and "serving again" once, only when the model pool reports the shard healthy. `ContainerManager.diagnose_crash()` reads the cause from the container log before the restart overwrites it. These events are logged as `ERROR`, not `CRITICAL`, because `CRITICAL` errors are mailed again by the error tracker. On 2026-11-23 a faulty GPU slice produced two mails every 10 minutes, each saying "restarted successfully", because success meant "Docker accepted the restart" and the cooldowns were plain timers.
+
+One-shot fault mails from the error tracker use a growing wait per fault (10 min, 20, 40 ... 6 h, reset after a quiet hour). On startup it reads the previous run's state file (`data/system_state.json`) and compares the kernel boot id to tell a service restart from a host reboot, and a clean stop from an unclean one. The label "power outage" means only "unclean stop plus a new boot"; it is not a measurement of power. The mail is composed after the clock has been set from a time server (up to 10 minutes' wait), because after a power loss the Thor starts with the time of its last shutdown. The daily digest (08:00) summarises uptime, analyses, errors by severity, camera decoding and container restarts for the last 24 hours.
 
 ---
 

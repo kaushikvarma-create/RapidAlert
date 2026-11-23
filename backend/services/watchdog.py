@@ -43,6 +43,7 @@ class SystemWatchdog:
         db_path: Path = DATABASE_PATH,
         interval_sec: float = 15.0,
         broadcast_fn: Optional[Callable] = None,
+        incident_state_path: Optional[Path] = None,
     ):
         self.camera_manager = camera_manager
         self.frame_store = frame_store
@@ -67,6 +68,11 @@ class SystemWatchdog:
         self._disk_critical_active = False
         self._container_crashes_active: dict[str, bool] = {}
         self._container_restarts_session = 0
+        # One record per model container that is down: when it went down, why, how many restarts
+        # were tried and which mails went out. Kept on disk (when a path is given) so a backend
+        # restart neither repeats the "down" mail nor loses the "serving again" mail.
+        self._incident_state_path = incident_state_path
+        self._container_incidents: dict[str, dict] = self._load_incidents()
         self._last_digest_date: Optional[str] = None
         self._sanitized_count_session = 0
 
@@ -433,6 +439,53 @@ class SystemWatchdog:
             print(f"[Watchdog] ⏰ Triggering scheduled 24-Hour System Health & Diagnostics Digest (Target: {target_hour:02d}:00 IST)...")
             self.emailer.send_daily_health_digest()
 
+    # ── Model-container incidents: one mail when it goes down, one if it cannot be recovered,
+    #    a reminder every few hours while it stays down, one when it is serving again. ─────────
+    MAX_FAST_ATTEMPTS = 3          # restarts tried back to back before it counts as "not recovered"
+    SLOW_RETRY_SEC = 1800.0        # after that, one restart attempt this often
+    REMINDER_SEC = 6 * 3600.0      # reminder mail interval while a container stays down
+
+    def _load_incidents(self) -> dict:
+        try:
+            if self._incident_state_path and Path(self._incident_state_path).exists():
+                import json
+                data = json.loads(Path(self._incident_state_path).read_text())
+                if isinstance(data, dict):
+                    for inc in data.values():
+                        inc["last_attempt_mono"] = 0.0      # monotonic time does not survive a restart
+                    return data
+        except Exception as exc:
+            print(f"[Watchdog] ⚠️ Could not read the open-incident record: {exc}")
+        return {}
+
+    def _save_incidents(self) -> None:
+        if not self._incident_state_path:
+            return
+        try:
+            from backend.core.config import atomic_write_json
+            atomic_write_json(self._incident_state_path, {
+                k: {kk: vv for kk, vv in v.items() if kk != "last_attempt_mono"}
+                for k, v in self._container_incidents.items()
+            })
+        except Exception as exc:
+            print(f"[Watchdog] ⚠️ Could not save the open-incident record: {exc}")
+
+    @staticmethod
+    def _fmt_duration(seconds: float) -> str:
+        seconds = max(0, int(seconds))
+        h, rem = divmod(seconds, 3600)
+        m, sec = divmod(rem, 60)
+        return f"{h}h {m}m" if h else (f"{m}m {sec}s" if m else f"{sec}s")
+
+    def _incident_details(self, inc: dict, ep: dict) -> dict:
+        return {
+            "Down since": datetime.fromtimestamp(inc["opened_wall"]).strftime("%d %b %Y %H:%M:%S IST"),
+            "Down for": self._fmt_duration(time.time() - inc["opened_wall"]),
+            "Restart attempts so far": inc["attempts"],
+            "MIG Hardware Slice": f"{ep['mig_uuid']} ({ep['sm_count']} SMs)",
+            "Model Configured": ep["ep_cfg"].get("model", "unknown"),
+        }
+
     async def _audit_and_heal_containers(self) -> None:
         """
         Supervises vLLM Docker containers according to strict enterprise rules:
@@ -514,20 +567,54 @@ class SystemWatchdog:
                         },
                     )
 
-            # Clear crash alert if healthy
-            if is_healthy and self._container_crashes_active.get(cname, False):
+            # Recovery is declared only here: when the model pool reports the shard healthy, i.e.
+            # the model answers. (A restart command that Docker accepted is not a recovery.)
+            inc = self._container_incidents.get(cname)
+            if is_healthy and (inc is not None or self._container_crashes_active.get(cname, False)):
                 self._container_crashes_active[cname] = False
+                self._container_incidents.pop(cname, None)
+                self._save_incidents()
+                details = {
+                    "Container Name": cname,
+                    "Endpoint Port": ep["port"],
+                    "Container Status": cinfo.get("status", "running"),
+                }
+                message = f"Model container '{cname}' on port {ep['port']} is serving again: the model answers health checks."
+                if inc is not None:
+                    down_for = self._fmt_duration(time.time() - inc["opened_wall"])
+                    details.update({
+                        "Was down since": datetime.fromtimestamp(inc["opened_wall"]).strftime("%d %b %Y %H:%M:%S IST"),
+                        "Was down for": down_for,
+                        "Restart attempts made": inc["attempts"],
+                        "Diagnosed cause of the failure": inc.get("cause") or "Not identified",
+                    })
+                    message += f" It was down for {down_for}. Cause of the failure: {inc.get('cause') or 'not identified'}"
+                    print(f"[Watchdog] ✅ Container {cname} is serving again after {down_for} ({inc['attempts']} restart attempt(s))")
                 if self.emailer:
                     self.emailer.send_resolution_alert(
                         event_type=f"CONTAINER_CRASH_{cname}",
                         title=f"Container {cname} Restored & Healthy on Port {ep['port']}",
-                        message=f"vLLM inference container '{cname}' on port {ep['port']} has recovered and is healthy.",
-                        details={
-                            "Container Name": cname,
-                            "Endpoint Port": ep["port"],
-                            "Container Status": cinfo.get("status", "running"),
-                        },
+                        message=message,
+                        details=details,
+                        force=inc is not None,
                     )
+            elif inc is not None and self.emailer and time.time() - inc.get("last_mail_wall", 0) >= self.REMINDER_SEC:
+                # Still down long after the last mail about it: one reminder, then quiet again.
+                inc["last_mail_wall"] = time.time()
+                inc["mails"] = inc.get("mails", 0) + 1
+                self._save_incidents()
+                self.emailer.send_container_crash_alert(
+                    container_name=cname,
+                    port=ep["port"],
+                    crash_reason=inc.get("crash_reason", "Container down"),
+                    action_taken=f"{inc['attempts']} restart attempt(s) so far; still not serving.",
+                    details=self._incident_details(inc, ep),
+                    container_logs=await self.container_mgr.get_container_logs(cname, lines=40),
+                    solving_tools=self.container_mgr.get_solving_tools_guide(cname, ep["port"]),
+                    cooldown_sec=0.0,
+                    stage="reminder",
+                    diagnosis={"cause": inc.get("cause"), "advice": inc.get("advice"), "evidence": inc.get("evidence")},
+                )
 
         # Containers are started WITHOUT a Docker restart policy (see scripts/start_vllm.sh), so
         # Docker's own restart count normally stays at 0 and crashes are handled in PART 1 below.
@@ -554,6 +641,7 @@ class SystemWatchdog:
         # ─── PART 1: CRASH-ONLY SELF-HEALING ─────────────────────────────────
         # STRICT RULE: Watchdog CANNOT kill or restart a running container.
         # Only if the container is confirmed dead/stopped on its own (OOM, exited, missing).
+        any_down = False
         for ep in endpoint_states:
             idx = ep["idx"]
             ep_cfg = ep["ep_cfg"]
@@ -595,16 +683,83 @@ class SystemWatchdog:
                 pass
 
             if needs_restart:
+                any_down = True
+                inc = self._container_incidents.get(cname)
+
+                # Several restarts in a row did not bring it back: say so ONCE, then slow down.
+                if inc is not None and inc["attempts"] >= self.MAX_FAST_ATTEMPTS:
+                    if not inc.get("escalated"):
+                        inc["escalated"] = True
+                        inc["last_mail_wall"] = time.time()
+                        inc["mails"] = inc.get("mails", 0) + 1
+                        self._save_incidents()
+                        print(f"[Watchdog] ⛔ Container {cname} not recovered after {inc['attempts']} restart attempts; "
+                              f"slowing to one attempt every {int(self.SLOW_RETRY_SEC // 60)} min")
+                        error_tracker.capture_error(
+                            message=(f"Container {cname} could not be recovered automatically after {inc['attempts']} "
+                                     f"restart attempts. Cause: {inc.get('cause') or 'not identified'}"),
+                            component="ContainerWatchdog",
+                            effect=f"Shard on port {port} is out of service until an operator acts; retrying slowly",
+                            severity="ERROR",     # the incident mail below reports it; no second mail
+                        )
+                        if self.emailer:
+                            self.emailer.send_container_crash_alert(
+                                container_name=cname,
+                                port=port,
+                                crash_reason=inc.get("crash_reason", crash_reason),
+                                action_taken=(f"{inc['attempts']} restart attempts were made and none brought it back. "
+                                              f"Automatic retries continue about every {int(self.SLOW_RETRY_SEC // 60)} minutes."),
+                                details=self._incident_details(inc, ep),
+                                container_logs=await self.container_mgr.get_container_logs(cname, lines=40),
+                                solving_tools=self.container_mgr.get_solving_tools_guide(cname, port),
+                                cooldown_sec=0.0,
+                                stage="unrecovered",
+                                diagnosis={"cause": inc.get("cause"), "advice": inc.get("advice"), "evidence": inc.get("evidence")},
+                            )
+                    # 0.0 = no attempt yet by this process (after a backend restart): try straight away.
+                    last_attempt = inc.get("last_attempt_mono") or 0.0
+                    if last_attempt and now - last_attempt < self.SLOW_RETRY_SEC:
+                        continue          # wait for the next slow retry; other containers are still checked
+
                 can_res, backoff_reason = self.container_mgr.can_restart(cname)
                 if can_res:
                     logs = await self.container_mgr.get_container_logs(cname, lines=40)
                     hw = self.container_mgr.get_hardware_telemetry()
                     tools = self.container_mgr.get_solving_tools_guide(cname, port)
 
+                    is_new_incident = inc is None
+                    diag: dict = {}
+                    if is_new_incident:
+                        # Diagnose BEFORE restarting: the restart replaces the log's tail with a new start-up.
+                        try:
+                            long_logs = await self.container_mgr.get_container_logs(cname, lines=400)
+                            diag = await asyncio.to_thread(self.container_mgr.diagnose_crash, long_logs, cinfo)
+                        except Exception as exc:
+                            print(f"[Watchdog] ⚠️ Crash diagnosis failed: {exc}")
+                        if not isinstance(diag, dict):
+                            diag = {}
+                        inc = {
+                            "opened_wall": time.time(),
+                            "attempts": 0,
+                            "mails": 0,
+                            "escalated": False,
+                            "last_mail_wall": 0.0,
+                            "last_attempt_mono": 0.0,
+                            "crash_reason": crash_reason,
+                            "cause": diag.get("cause", ""),
+                            "advice": diag.get("advice", ""),
+                            "evidence": diag.get("evidence", ""),
+                            "restart_can_fix": bool(diag.get("restart_can_fix", True)),
+                        }
+                        self._container_incidents[cname] = inc
+                        print(f"[Watchdog] 🚨 Container {cname} is down. Cause: {inc['cause'] or 'not identified'}")
+
                     if cinfo.get("exists", False):
                         ok_restart, act_msg = await self.container_mgr.restart_container(cname)
                     else:
                         ok_restart, act_msg = await self.container_mgr.launch_container_from_config(idx, ep_cfg)
+                    inc["attempts"] += 1
+                    inc["last_attempt_mono"] = now
 
                     self._container_restarts_session += 1
                     self._record_sanitation({
@@ -615,14 +770,20 @@ class SystemWatchdog:
                         "cpu_pct": 0.0,
                         "reason": f"Self-Healing Crash Recovery: {crash_reason}",
                     })
+                    # ERROR, not CRITICAL: CRITICAL errors are mailed by the error tracker, and this
+                    # event already has its own mail. Mailing it twice was half of the mail flood
+                    # of 2026-11-23 (two mails every 10 minutes for one broken GPU slice).
                     error_tracker.capture_error(
-                        message=f"Self-Healing recovery for crashed container {cname} ({crash_reason})",
+                        message=(f"Container {cname} is down ({crash_reason}); restart attempt {inc['attempts']} "
+                                 f"{'started' if ok_restart else 'FAILED to start'}. Cause: {inc['cause'] or 'not identified'}"),
                         component="ContainerWatchdog",
-                        effect=act_msg,
-                        severity="CRITICAL",
+                        effect=f"{act_msg} (not a recovery until the model answers)",
+                        severity="ERROR",
                     )
-                    if self.emailer:
+                    if self.emailer and is_new_incident:
                         self._container_crashes_active[cname] = True
+                        inc["last_mail_wall"] = time.time()
+                        inc["mails"] = 1
                         details = {
                             "MIG Hardware Slice": f"{mig_uuid} ({sm_count} SMs)",
                             "Model Configured": ep_cfg.get("model", "unknown"),
@@ -631,27 +792,35 @@ class SystemWatchdog:
                             "Host Memory": hw.get("ram_status", "unknown"),
                             "Host GPU Telemetry": hw.get("gpu_status", "unknown"),
                         }
+                        if ok_restart:
+                            action = ("Restart attempt 1 started (Docker accepted it). This is NOT yet a recovery: "
+                                      "the model needs about 4 minutes to load, and a mail follows only once it answers.")
+                            if not inc["restart_can_fix"]:
+                                action += " For this cause a restart is not expected to help; see 'What to do'."
+                        else:
+                            action = f"Restart attempt 1 could not be started: {act_msg}"
                         self.emailer.send_container_crash_alert(
                             container_name=cname,
                             port=port,
                             crash_reason=crash_reason,
-                            action_taken=act_msg,
+                            action_taken=action,
                             details=details,
                             container_logs=logs,
                             solving_tools=tools,
-                            cooldown_sec=300.0,
+                            cooldown_sec=0.0,      # the incident record decides when a mail goes out
+                            stage="down",
+                            diagnosis=diag,
                         )
+                    self._save_incidents()
                 else:
                     last_warn = self._unhealthy_shard_warnings.get(f"{cname}_backoff", 0.0)
                     if now - last_warn > 180.0:
                         self._unhealthy_shard_warnings[f"{cname}_backoff"] = now
-                        error_tracker.capture_error(
-                            message=f"Container {cname} is in crash-loop backoff: {backoff_reason}",
-                            component="ContainerWatchdog",
-                            effect="Auto-restart temporarily paused to prevent tight loop",
-                            severity="CRITICAL",
-                        )
+                        print(f"[Watchdog] ⏳ Container {cname} still down; next restart is held back: {backoff_reason}")
                 return  # Handle at most one crash recovery per cycle
+
+        if any_down:
+            return   # never start a planned maintenance restart while a container is down
 
         # ─── PART 2: STAGGERED 6-DAY MAINTENANCE RECYCLE ─────────────────────
         # If no containers are crashed, evaluate scheduled staggered maintenance.

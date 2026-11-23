@@ -173,6 +173,113 @@ class ContainerManager:
         except Exception as exc:
             return f"(Unable to read docker logs: {exc})"
 
+    # Known reasons a model container dies, most specific first:
+    # (pattern in the container log, cause in plain words, what to do, can a restart fix it)
+    _CRASH_SIGNATURES = [
+        (r"CUDA-capable device\(s\) is/are busy or unavailable",
+         "The container's GPU slice cannot be used: CUDA reports the device as busy or unavailable. "
+         "The slice exists but faults when a program starts on it.",
+         "Restarting the container does not fix this. Recreate the slice: sudo ./scripts/recreate_gpu_slice.sh "
+         "(or reboot the Thor).",
+         False),
+        (r"No CUDA GPUs are available",
+         "The container cannot see any GPU slice: it was started before the slices existed, or its slice is missing.",
+         "Check the slices with: nvidia-smi -L   If one is missing, run sudo ./scripts/recreate_gpu_slice.sh or reboot.",
+         False),
+        (r"Available KV cache memory:\s*-|No available memory for the cache blocks|larger than the available KV cache memory",
+         "Not enough GPU memory was free for the model's cache when the container started.",
+         "A restart usually works once other programs have settled. If it repeats, check memory use with: free -g",
+         True),
+        (r"CUDA out of memory|torch\.OutOfMemoryError|OutOfMemoryError",
+         "The model ran out of GPU memory.",
+         "A restart frees the memory. If it repeats, check what else is using memory: free -g ; nvidia-smi",
+         True),
+        (r"Address already in use|address already in use",
+         "The container's port is already taken by another process.",
+         "Find the process holding the port (ss -ltnp) and stop it, then the next restart will work.",
+         False),
+        (r"LocalEntryNotFoundError|OfflineModeIsEnabled|does not appear to have a file named|No such file or directory: .*/huggingface",
+         "The model files are not in the local cache, and the container runs offline.",
+         "Download the model once with internet access, or check that ~/huggingface is intact.",
+         False),
+    ]
+
+    def diagnose_crash(self, log_text: str, cinfo: Optional[dict] = None) -> dict:
+        """
+        Why did the container stop? Read from its own log (and the kernel's GPU fault lines), so the
+        alert mail can say what is wrong instead of only "exited, code 1".
+
+        Returns {"cause", "advice", "restart_can_fix", "evidence"}. "evidence" is the log line the
+        diagnosis rests on, quoted as is. When nothing known matches, the last error line of the log
+        is quoted and the cause is stated as not identified - never invented.
+        """
+        import re as _re
+        cinfo = cinfo or {}
+        text = log_text or ""
+        result = {"cause": "", "advice": "", "restart_can_fix": True, "evidence": ""}
+
+        if cinfo.get("oom_killed"):
+            result.update(
+                cause="The Linux kernel killed the container because the machine ran out of memory.",
+                advice="A restart frees the memory. If it repeats, check what else is using memory: free -g",
+                evidence=f"Docker reports OOMKilled=true, exit code {cinfo.get('exit_code', '?')}",
+            )
+        else:
+            for pattern, cause, advice, restart_can_fix in self._CRASH_SIGNATURES:
+                m = None
+                for line in text.splitlines():
+                    if _re.search(pattern, line):
+                        m = line
+                if m is not None:
+                    result.update(cause=cause, advice=advice, restart_can_fix=restart_can_fix,
+                                  evidence=_re.sub(r"\s+", " ", m).strip()[-260:])
+                    break
+            else:
+                # Nothing known: quote the last real error line rather than guess.
+                last_err = ""
+                for line in text.splitlines():
+                    if _re.search(r"\b\w*(Error|Exception)\b: \S", line) and "Engine core initialization failed" not in line:
+                        last_err = line
+                exit_code = cinfo.get("exit_code", "?")
+                if not cinfo.get("exists", True):
+                    result.update(cause="The container no longer exists in Docker (it was removed).",
+                                  advice="It is recreated automatically from scripts/start_vllm.sh.")
+                elif not last_err and exit_code in (143, 137):
+                    # 128 + signal number: 143 = SIGTERM (what `docker stop` sends), 137 = SIGKILL.
+                    # With no error in its log and no out-of-memory flag, the container did not fail
+                    # by itself: something stopped it.
+                    how = "terminate signal, as 'docker stop' sends" if exit_code == 143 else "kill signal, as 'docker kill' or a forced stop sends"
+                    result.update(
+                        cause=(f"The container was stopped from outside (exit code {exit_code}: {how}). "
+                               f"Its log shows no error, so it did not fail by itself."),
+                        advice="No fault to fix. If nobody stopped it on purpose, check who or what did: journalctl -u docker --since '10 min ago'",
+                    )
+                elif last_err:
+                    result.update(
+                        cause=f"Cause not identified automatically (exit code {exit_code}). Last error in the container log is quoted below.",
+                        advice="Read the log lines in this mail; if the restart does not bring it back, see: docker logs --tail 200 <container>",
+                        evidence=_re.sub(r"\s+", " ", last_err).strip()[-260:],
+                    )
+                else:
+                    result.update(
+                        cause=f"Cause not identified: the container exited with code {exit_code} and its log shows no error line.",
+                        advice="If the restart does not bring it back, see: docker logs --tail 200 <container>",
+                    )
+
+        # The kernel logs a GPU fault (Xid) when a program is thrown off the GPU. Recent ones are
+        # strong supporting evidence for a GPU-side cause.
+        try:
+            out = subprocess.run(
+                ["journalctl", "-k", "-q", "--no-pager", "-o", "cat", "--since", "5 minutes ago"],
+                capture_output=True, text=True, timeout=4,
+            ).stdout
+            xids = [l for l in out.splitlines() if "Xid" in l]
+            if xids:
+                result["kernel_gpu_faults"] = f"{len(xids)} GPU fault line(s) in the kernel log in the last 5 minutes; latest: {xids[-1].strip()[:200]}"
+        except Exception:
+            pass
+        return result
+
     def can_restart(self, name: str) -> tuple[bool, str]:
         """
         Enforces crash-loop backoff protection.

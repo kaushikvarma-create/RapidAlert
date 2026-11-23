@@ -41,6 +41,7 @@ sys.path.insert(0, str(ROOT))
 from backend.core.config import (
     atomic_write_json,
     CONFIG_DIR,
+    DATA_DIR,
     FRONTEND_DIR,
     DATABASE_PATH,
     CLIPS_DIR,
@@ -203,6 +204,7 @@ watchdog = SystemWatchdog(
     container_mgr=container_manager,
     interval_sec=15.0,
     broadcast_fn=ws_manager.broadcast,
+    incident_state_path=DATA_DIR / "watchdog_incidents.json",
 )
 
 

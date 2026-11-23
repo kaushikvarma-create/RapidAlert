@@ -44,6 +44,9 @@ MAX_TRIGGER_FRAMES = 5
 
 
 class SceneTriggerEngine:
+    LOAD_RETRY_SEC = 60.0    # after a failed model load at start-up, try again this often
+    _hf_kwargs: dict = {}    # how from_pretrained is called; set by _load()
+
     def __init__(
         self,
         frame_store,
@@ -113,8 +116,56 @@ class SceneTriggerEngine:
 
     def _load_model(self) -> None:
         self.dtype = self._resolve_dtype()
-        self._model = AutoModel.from_pretrained(self.model_name).to(self.device, dtype=self.dtype)
+        self._model = AutoModel.from_pretrained(self.model_name, **self._hf_kwargs).to(self.device, dtype=self.dtype)
         self._model.eval()
+
+    def _load(self) -> None:
+        """
+        Load the processor and the model, from the copy on disk first.
+
+        The plain from_pretrained() call asks huggingface.co about the model even when a complete
+        copy is in the local cache, and fails outright if the name cannot be resolved. On
+        2026-11-23 the Thor and its network switch were powered up together: the backend started
+        before the switch was passing traffic, the load failed, and drift triggers stayed off for
+        the whole run (only routine checks ran). So the local copy is used without touching the
+        network, and the network is only asked when the model is not on disk yet.
+        """
+        last_exc: Optional[Exception] = None
+        for local_only in (True, False):
+            self._hf_kwargs = {"local_files_only": True} if local_only else {}
+            try:
+                self._processor = AutoImageProcessor.from_pretrained(self.model_name, **self._hf_kwargs)
+                try:
+                    self._load_model()
+                    self._warmup()
+                except Exception as gpu_exc:
+                    if self.device == "cpu" or isinstance(gpu_exc, OSError):
+                        raise          # OSError = the files could not be loaded; CPU would not help
+                    print(f"[SceneTrigger] ⚠️ GPU init failed ({gpu_exc}); falling back to CPU")
+                    self.device = "cpu"
+                    self._load_model()
+                return
+            except Exception as exc:
+                last_exc = exc
+                if local_only:
+                    print(f"[SceneTrigger] Model not loadable from the local cache ({type(exc).__name__}); trying huggingface.co ...")
+        raise last_exc
+
+    async def _retry_load_loop(self) -> None:
+        """Keep trying to load the model after a failed start, then begin monitoring."""
+        while self._running:
+            await asyncio.sleep(self.LOAD_RETRY_SEC)
+            try:
+                await asyncio.to_thread(self._load)
+            except Exception as exc:
+                print(f"[SceneTrigger] ⚠️ DINOv2 still not loaded ({type(exc).__name__}: {str(exc)[:120]}); retrying in {self.LOAD_RETRY_SEC:.0f}s")
+                continue
+            print(
+                f"[SceneTrigger] ✅ DINOv2 ready on {self.device.upper()} "
+                f"({str(self.dtype).replace('torch.', '')}) after retry; drift triggers are on"
+            )
+            self._task = asyncio.create_task(self._monitor_loop(), name="scene-trigger-loop")
+            return
 
     def _warmup(self) -> None:
         dummy = np.zeros((224, 224, 3), dtype=np.uint8)
@@ -129,16 +180,7 @@ class SceneTriggerEngine:
         try:
             self.device = self._resolve_device(self.device)
             print(f"[SceneTrigger] Loading {self.model_name} on {self.device}...")
-            self._processor = AutoImageProcessor.from_pretrained(self.model_name)
-            try:
-                self._load_model()
-                self._warmup()
-            except Exception as gpu_exc:
-                if self.device == "cpu":
-                    raise
-                print(f"[SceneTrigger] ⚠️ GPU init failed ({gpu_exc}); falling back to CPU")
-                self.device = "cpu"
-                self._load_model()
+            self._load()
             print(
                 f"[SceneTrigger] ✅ DINOv2 ready on {self.device.upper()} "
                 f"({str(self.dtype).replace('torch.', '')}) for scene shift detection"
@@ -147,9 +189,12 @@ class SceneTriggerEngine:
             error_tracker.capture_exception(
                 exc,
                 component="SceneTrigger",
-                effect=f"Failed to load DINOv2 model '{self.model_name}' on {self.device}; drift triggers disabled",
+                effect=(f"Failed to load DINOv2 model '{self.model_name}' on {self.device}; drift triggers are OFF "
+                        f"until it loads (retrying every {self.LOAD_RETRY_SEC:.0f}s)"),
                 severity="CRITICAL",
             )
+            # Do not leave triggers off for the whole run: keep trying in the background.
+            self._task = asyncio.create_task(self._retry_load_loop(), name="scene-trigger-load-retry")
             return
 
         self._task = asyncio.create_task(self._monitor_loop(), name="scene-trigger-loop")
