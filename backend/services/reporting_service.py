@@ -31,14 +31,17 @@ from backend.core.error_tracker import error_tracker
 from backend.core.shutdown_logger import log_system_event
 
 # Reports are emailed on three cadences (see REPORT_SLOT_HOURS below): every 6h, every 12h and
-# every 24h = 7 reports a day. 210 keeps about a month of them.
+# 24h reports at 06:00 and 12:00 = 8 reports a day. 210 keeps about 26 days of them.
 MAX_REPORTS_BUFFER = 210
-REPORTS_PER_DAY = 7
+REPORTS_PER_DAY = 8
 
 # Report clock: a slot every 6 hours. At each slot every window whose length divides the slot
 # hour (counted from 06:00) is due, so: 6h report at 00/06/12/18, 12h report at 06/18, 24h at 06.
+# The 24h report is additionally sent at the slots in REPORT_24H_SLOT_HOURS (asked for 2026-11-24:
+# a second one at noon, covering 12:00 to 12:00); "report_24h_slot_hours" in system.json overrides.
 REPORT_SLOT_HOURS = (0, 6, 12, 18)
 REPORT_ANCHOR_HOUR = 6
+REPORT_24H_SLOT_HOURS = (6, 12)
 DEFAULT_REPORT_WINDOWS_HOURS = (6, 12, 24)
 REPORT_CATCHUP_MIN = 10   # a slot can still be served this many minutes late (e.g. after a restart)
 
@@ -576,6 +579,7 @@ class ReportingService:
         active_counts: Dict[str, int] = {c: 0 for c in all_cams}
         total_counts: Dict[str, int] = {c: 0 for c in all_cams}
         person_counts: Dict[str, list[int]] = {c: [] for c in all_cams}   # per-check person counts
+        person_count_ts: Dict[str, list[float]] = {c: [] for c in all_cams}  # when each count was taken
         motion_counts: Dict[str, int] = {c: 0 for c in all_cams}          # drift-triggered checks
         alert_counts: Dict[str, int] = {c: 0 for c in all_cams}           # MEDIUM / HIGH
         hour_events: Dict[int, int] = {}                                  # hour bucket -> motion events
@@ -613,6 +617,7 @@ class ReportingService:
             if w_c > peak_occ_by_cam[c]:
                 peak_occ_by_cam[c] = w_c
             person_counts[c].append(w_c)
+            person_count_ts.setdefault(c, []).append(row["ts"])   # same order as person_counts[c]
 
             sev = (row["severity"] or "LOW").upper()
             mode = (row["trigger_mode"] or "PERIODIC").upper()
@@ -701,23 +706,34 @@ class ReportingService:
         # Per-camera figures. Nothing here depends on a camera's name, so the report works for
         # whatever cameras are configured. "Peak persons" is the 95th percentile of the per-check
         # person counts rather than the single largest number the model ever wrote (one miscount,
-        # e.g. 87, used to set the figure). The Activity Rate and Vehicles columns were removed.
+        # e.g. 87, used to set the figure). "Peak time" is the first check in the period that saw
+        # that many people. The Zone Description, In, Out, Activity Rate and Vehicles columns were
+        # removed: nothing counts entries or exits, and the zone text was the same for most cameras.
         def _p95(values: list[int]) -> int:
             if not values:
                 return 0
             ordered = sorted(values)
             return ordered[min(len(ordered) - 1, int(len(ordered) * 0.95))]
 
+        # A clock time alone is unambiguous in a period of up to 24 hours; longer ones get the date.
+        peak_time_fmt = "%H:%M" if (p_end - p_start) <= 24 * 3600 + 60 else "%d %b %H:%M"
+
         routines = {}
         zone_activity = []
         general_info = []
         peak_by_cam: Dict[str, int] = {}
         for c in all_cams:
-            zone = zone_by_cam.get(c, "") or "Surveillance Zone"
-            peak_by_cam[c] = _p95(person_counts.get(c, []))
+            zone = zone_by_cam.get(c, "")          # shown in the camera card title only when set
+            counts = person_counts.get(c, [])
+            peak_by_cam[c] = _p95(counts)
 
-            # Camera, zone, In, Out, peak persons. In/Out have no data source and stay blank.
-            general_info.append([c, zone, "–", "–", str(peak_by_cam[c])])
+            peak_time = "–"
+            if peak_by_cam[c] > 0:
+                peak_ts = person_count_ts[c][counts.index(peak_by_cam[c])]
+                peak_time = datetime.fromtimestamp(peak_ts).strftime(peak_time_fmt)
+
+            # Camera, peak persons, peak time (the template adds the serial number).
+            general_info.append([c, str(peak_by_cam[c]), peak_time])
 
             # One-sentence routine summary for this camera
             c_events = events_by_cam.get(c, [])
@@ -1087,8 +1103,9 @@ class ReportingService:
         """
         Reports due at the 6-hour slot `now` falls in, as (label, period_start, period_end).
         Slots are 00:00, 06:00, 12:00, 18:00. Every slot gets a 6-hour report; 06:00 and 18:00
-        also get a 12-hour report; 06:00 also gets the 24-hour report. Which windows are sent is
-        configurable with "report_windows_hours" in system.json (default [6, 12, 24]).
+        also get a 12-hour report; 06:00 and 12:00 also get a 24-hour report (the slots for it are
+        "report_24h_slot_hours", default [6, 12]). Which windows are sent is configurable with
+        "report_windows_hours" in system.json (default [6, 12, 24]).
         """
         if now.hour not in REPORT_SLOT_HOURS or now.minute >= REPORT_CATCHUP_MIN:
             return []
@@ -1099,10 +1116,19 @@ class ReportingService:
             windows = sorted({int(w) for w in cfg.get("report_windows_hours", DEFAULT_REPORT_WINDOWS_HOURS)})
         except (TypeError, ValueError):
             windows = list(DEFAULT_REPORT_WINDOWS_HOURS)
+        try:
+            slots_24h = {int(h) for h in cfg.get("report_24h_slot_hours", REPORT_24H_SLOT_HOURS)}
+        except (TypeError, ValueError):
+            slots_24h = set(REPORT_24H_SLOT_HOURS)
         slot_end = now.replace(minute=0, second=0, microsecond=0)
         due = []
         for hours in windows:
-            if hours <= 0 or (now.hour - REPORT_ANCHOR_HOUR) % hours != 0:
+            if hours <= 0:
+                continue
+            if hours == 24:
+                if now.hour not in slots_24h:
+                    continue
+            elif (now.hour - REPORT_ANCHOR_HOUR) % hours != 0:
                 continue
             start = slot_end - timedelta(hours=hours)
             span = f"{start.strftime('%H:%M')} – {slot_end.strftime('%H:%M')}"

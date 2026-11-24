@@ -275,15 +275,16 @@ Emails go through Gmail SMTP using `report_sender_email` / `report_sender_passwo
 
 | Slot | Reports sent |
 | :--- | :--- |
-| 00:00, 12:00 | 6-hour |
+| 00:00 | 6-hour |
+| 12:00 | 6-hour and 24-hour (12:00 to 12:00) |
 | 18:00 | 6-hour and 12-hour (Day) |
-| 06:00 | 6-hour, 12-hour (Night) and 24-hour |
+| 06:00 | 6-hour, 12-hour (Night) and 24-hour (06:00 to 06:00) |
 
-That is 7 reports a day. Which windows are sent is set by `report_windows_hours` (default `[6, 12, 24]`). A slot missed by up to 10 minutes (for example during a restart) is still served.
+That is 8 reports a day. Which windows are sent is set by `report_windows_hours` (default `[6, 12, 24]`), and the slots that get a 24-hour report by `report_24h_slot_hours` (default `[6, 12]`). A slot missed by up to 10 minutes (for example during a restart) is still served.
 
-Each report contains: headline counts, a written summary produced by the model, the HIGH and MEDIUM incidents with a snapshot each (the 20 most important, HIGH before MEDIUM, shown in time order), and one card per camera with a short description of its period and up to two pictures. Pictures are shown whole, never cropped. In the PDF, each event time the summary mentions is a link that jumps to that event's row in the incident table.
+Each report contains: headline counts, a written summary produced by the model, a numbered table of every camera with its peak person count and the time of that peak, the HIGH and MEDIUM incidents with a snapshot each (the 20 most important, HIGH before MEDIUM, shown in time order), and one card per camera with a short description of its period and up to two pictures. Pictures are shown whole, never cropped. In the PDF, each event the summary mentions is a link that jumps to that event's row in the incident table.
 
-* The last **210** reports are kept in `data/reports/` (about a month); older ones are deleted.
+* The last **210** reports are kept in `data/reports/` (about 26 days); older ones are deleted.
 * Branding: `report_site_name`, `report_provider_name`, `report_title`, `report_site_logo`, `report_provider_logo`.
 * On demand: the dashboard's Reports window, or `POST /api/reports/generate` with `{"shift_type": "CUSTOM", "start_ts": ..., "end_ts": ..., "send_email": false}`.
 
@@ -377,7 +378,7 @@ All in `config/`. The dashboard's settings pages edit these files (admin login n
 }
 ```
 
-Optional keys read with defaults: `reporting_enabled`, `report_windows_hours`, `report_sender_email`, `report_sender_password`, `report_email_recipients`, `watchdog_email_recipients`, `daily_digest_enabled`, `daily_digest_hour`, and the `report_*` branding keys.
+Optional keys read with defaults: `reporting_enabled`, `report_windows_hours`, `report_24h_slot_hours`, `report_sender_email`, `report_sender_password`, `report_email_recipients`, `watchdog_email_recipients`, `daily_digest_enabled`, `daily_digest_hour`, and the `report_*` branding keys.
 
 ### Other files
 | File | Contents |

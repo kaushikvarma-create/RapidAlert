@@ -268,19 +268,20 @@ One-shot fault mails from the error tracker use a growing wait per fault (10 min
 
 `backend/services/reporting_service.py`, `backend/templates/report_template.html`
 
-**Clock.** A scheduler loop checks the 6-hour slots (00, 06, 12, 18). At each slot, every window whose length divides the slot hour counted from 06:00 is due: the 6-hour report at every slot, the 12-hour at 06 and 18, the 24-hour at 06. A report already sent for a period is not sent again, and a slot can be served up to 10 minutes late.
+**Clock.** A scheduler loop checks the 6-hour slots (00, 06, 12, 18). At each slot, every window whose length divides the slot hour counted from 06:00 is due: the 6-hour report at every slot, the 12-hour at 06 and 18, the 24-hour at 06. The 24-hour report is the exception to that rule: it goes out at every slot listed in `report_24h_slot_hours` (default 06 and 12, so a second one at noon covers 12:00 to 12:00). A report already sent for a period is not sent again, and a slot can be served up to 10 minutes late.
 
 **Building.**
 1. Read the period's analyses from SQLite.
 2. Pick the HIGH and MEDIUM events, one per camera per minute, and attach a stored frame to each. The 20 most important are kept (every HIGH before any MEDIUM) and then shown in time order. Cutting to 20 *after* sorting by time once dropped a night's HIGH events behind an afternoon of MEDIUM ones.
 3. For each camera, ask the model for a one- or two-sentence description of its period, and choose up to two pictures: alert frames first, then routine frames, then the live frame.
-4. Ask the model for the written summary.
-5. Render the Jinja2 template to HTML and convert it to PDF with WeasyPrint.
-6. Record it in the `reports` table, email it with the PDF attached and the logos inline, and delete reports beyond the newest 210.
+4. Build the camera table (table 1): serial number, camera, peak persons, peak time. Peak persons is the 95th percentile of the period's per-check person counts, so one miscount cannot set it; peak time is the first check in the period that saw that count (`HH:MM`, with the date when the period is longer than 24 hours, a dash when the peak is 0). There are no In, Out or zone columns: nothing counts entries or exits, and a camera's description appears only in its card title, when it has one.
+5. Ask the model for the written summary.
+6. Render the Jinja2 template to HTML and convert it to PDF with WeasyPrint.
+7. Record it in the `reports` table, email it with the PDF attached and the logos inline, and delete reports beyond the newest 210.
 
 Report text requests go straight to a model container (`_llm_text`, with the model's "thinking" output turned off), not through the scheduler queue, with short timeouts. If the model does not answer, a fixed sentence is used for that camera and a statistics-based paragraph for the summary, so a report never fails for lack of the model.
 
-**Summary links.** `_link_summary_to_events()` turns each clock time in the written summary that is a row of the incident table into a PDF link to that row (each row carries the anchor `ev-<analysis id>`). The matching is done in code, not by the model: the prompt lists events as `HH:MM:SS CAMERA [SEV]: …` and asks for the times exactly as listed, so a time in the text either is a table row or stays plain text. `HH:MM` matches that minute's row, and when two cameras share a time the camera named before it in the sentence decides. The email body and the stored summary keep the plain text.
+**Summary links.** Each incident row carries the anchor `ev-<analysis id>`, and the summary prompt lists the events with short IDs (`E1`, `E2`, …). The model marks every phrase that refers to an event as `[words](E3)`; `_link_summary_to_events()` turns each mark into a PDF link to that row and drops marks whose ID is not in the table. Clock times in the text that match a table row are linked as well (`_link_times`): `HH:MM` matches that minute's row, and when two cameras share a time the camera named before it in the sentence decides. The email body and the stored summary get the plain text with the marks removed (`_plain_summary`).
 
 **Pictures.** Images in the template use `width: 100%; height: auto`, so the whole frame is shown at its own shape. (A fixed height with `object-fit: cover` used to cut the per-camera pictures down to a wide strip.)
 

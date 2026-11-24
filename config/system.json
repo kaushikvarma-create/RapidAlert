@@ -83,5 +83,14 @@
   },
   "maintenance_restart_enabled": true,
   "maintenance_restart_interval_days": 6,
-  "maintenance_stagger_delay_sec": 3600
+  "maintenance_stagger_delay_sec": 3600,
+  "report_email_recipients": [
+    "pandalavacarji@gmail.com",
+    "reportsclove@gmail.com",
+    "malliswar@gmail.com"
+  ],
+  "watchdog_email_recipients": [
+    "pandalavacarji@gmail.com",
+    "reportsclove@gmail.com"
+  ]
 }

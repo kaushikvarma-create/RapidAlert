@@ -349,7 +349,7 @@
         <div class="meta-pills">
             <span class="pill">{{ date_str }}</span>
             <span class="pill pill-blue">{{ time_window }}</span>
-            <span class="pill pill-shift">{{ shift_name }} SHIFT</span>
+            <span class="pill pill-shift">{{ shift_name }}</span>
             <span class="pill pill-feeds">Active feeds: {{ stats.active_cameras_count }} / {{ stats.total_cameras_count }}</span>
         </div>
     </div>
@@ -366,21 +366,19 @@
     <table class="data-table" id="gen-info">
         <thead>
             <tr>
-                <th style="width: 22%;">Camera</th>
-                <th style="width: 46%;">Zone Description</th>
-                <th style="width: 9%; text-align: center;">In</th>
-                <th style="width: 9%; text-align: center;">Out</th>
-                <th style="width: 14%; text-align: center;">Peak Persons</th>
+                <th style="width: 8%; text-align: center;">S.No.</th>
+                <th style="width: 52%;">Camera</th>
+                <th style="width: 20%; text-align: center;">Peak Persons</th>
+                <th style="width: 20%; text-align: center;">Peak Time</th>
             </tr>
         </thead>
         <tbody>
             {% for row in general_info %}
             <tr>
+                <td style="text-align: center;">{{ loop.index }}</td>
                 <td><b>{{ row[0] }}</b></td>
-                <td>{{ row[1] }}</td>
+                <td style="text-align: center;"><b>{{ row[1] }}</b></td>
                 <td style="text-align: center;">{{ row[2] }}</td>
-                <td style="text-align: center;">{{ row[3] }}</td>
-                <td style="text-align: center;"><b>{{ row[4] }}</b></td>
             </tr>
             {% endfor %}
         </tbody>
@@ -429,7 +427,7 @@
         {% for zone_item in zone_activity %}
         <div class="zone-card">
             <div class="zone-card-header">
-                <span class="zone-card-title">{{ zone_item.cam }} — {{ zone_item.zone }}</span>
+                <span class="zone-card-title">{{ zone_item.cam }}{% if zone_item.zone %} — {{ zone_item.zone }}{% endif %}</span>
             </div>
             <div class="zone-card-desc">
                 {{ zone_item.summary }}
