@@ -199,6 +199,7 @@ Memory is unified on the Thor (CPU and GPU share 122 GiB usable). Measured on 20
 * **Follow-ups**: when a result is `HIGH` (or safety `DANGER`) the camera is checked again after `followup_interval_sec` (10 s) at priority 0. With `persistent_followup` on, this repeats while the result stays elevated, up to `followup_max_cycles` (6). It stops as soon as severity drops. The follow-up prompt includes what the previous check saw.
 * **Per-camera policy**: `severe_incidents` and `low_incidents` in a camera's config are the two checklists the model is given for that camera.
 * **Video clips**: every `HIGH` and `MEDIUM` result gets a 12-second video clip that can be exported to S3 or elsewhere; see [Video clips](#video-clips).
+* **Service requests**: every `HIGH` alert can raise a ticket in the facility-management system with the picture and clip attached; see [Service requests](#service-requests-facility-management-tickets).
 * **WhatsApp**: every `HIGH` alert can also be sent to WhatsApp numbers through Meta's WhatsApp Business Cloud API, with the alert picture. Off until `config/whatsapp.json` is filled in; see [WhatsApp alerts](#whatsapp-alerts).
 
 ### Video clips
@@ -234,11 +235,42 @@ Settings are in `config/clips.json`, read whenever the file changes (no restart)
 | `export.type` | `s3`, `directory` or `http` |
 | `export.auto_severities` (`[]`) with `export.enabled` | export these severities as soon as the clip is made, e.g. `["HIGH"]` |
 | `export.prefix` (`rapidalert/`) | folder inside the destination |
-| `export.bucket`, `region`, `endpoint_url` | S3; `endpoint_url` only for S3-compatible stores. The key pair is `CLIPS_S3_ACCESS_KEY_ID` / `CLIPS_S3_SECRET_ACCESS_KEY` in `.env` |
+| `export.bucket`, `region`, `endpoint_url` | S3; `endpoint_url` only for S3-compatible stores. The key pair is `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` in `.env` |
 | `export.directory` | folder export |
 | `export.url`, `export.headers` | HTTP export: each file is `PUT` to `<url>/<prefix><file name>`. `CLIPS_HTTP_AUTHORIZATION` in `.env`, if set, is sent as the `Authorization` header |
 
 The module does not depend on the rest of RapidAlert (it needs only a frame buffer and a description of the event), so another product can use it unchanged.
+
+### Service requests (facility-management tickets)
+
+`backend/services/service_request.py` raises a ticket in the facility-management system for each `HIGH` alert. It waits for the alert's video clip, uploads the alert picture and the clip through the system's media-upload endpoint, then posts the request:
+
+* **Media:** each file is sent to `media_upload_url` as `multipart/form-data` with `file`, `enterprise-code`, `property-id` and `media-type` (`image` or `video`). The endpoint stores it in its own bucket as `<enterprise_code>/<property_id>/<media-type>/<ms>_<camera>.jpeg|mp4` and answers with the file's URL, which goes into the request. No bucket keys are needed on the Thor.
+* **Request:** `POST <url>` as `multipart/form-data` with one field, `ServeReqData`, holding the JSON `{"Title", "Description", "EnterpriseCode", "PropertyId", "Priority", "DeviceType", "Category", "BimIdentifier", "ImageUrl": [...], "videoUrl": [...]}`.
+* **How often:** one request per incident (follow-up checks do not raise another) and at most one per camera in `cooldown_sec` (600 s).
+* **If the upload fails**, the request is still sent, without the media links. If the clip is not ready within `clip_wait_sec` (45 s), it is sent with the picture only.
+* **Record:** every request and the system's answer is appended to `data/service_requests.jsonl`.
+
+Settings are in `config/service_request.json` (off by default).
+
+| Key | Meaning |
+| :--- | :--- |
+| `enabled` | master switch |
+| `url` | the `PostServiceRequest` endpoint |
+| `media_upload_url` | the media-upload endpoint |
+| `enterprise_code`, `property_id`, `device_type` | fixed values of the request and of each upload |
+| `severities` (`["HIGH"]`), `priority_map` | which alerts raise a request, and the `Priority` word for each severity |
+| `category`, `camera_categories` | `Category`: the default, and per camera where it differs |
+| `bim_identifier`, `camera_bim_identifiers` | `BimIdentifier`: the default, and per camera |
+| `title` | `Title` template; `{severity}`, `{camera}` and `{time}` are filled in |
+
+To see exactly what would be sent, without sending anything:
+
+```bash
+python3 scripts/service_request_test.py
+```
+
+`--upload-only` sends one plain placeholder picture to the upload endpoint and creates no request. `--send` uploads and posts for real, with a description that says it is a test.
 
 ### WhatsApp alerts
 
@@ -454,6 +486,7 @@ Optional keys read with defaults: `reporting_enabled`, `report_windows_hours`, `
 | `config/scanner.json` | scanner ports, timeouts and RTSP path templates |
 | `config/whatsapp.json` | WhatsApp alert settings (no credentials) |
 | `config/clips.json` | video clip and export settings (no credentials) |
+| `config/service_request.json` | facility-management ticket settings: endpoints, site codes, per-camera identifiers (no credentials) |
 | `.env` | credentials; see below |
 
 ### `.env` (credentials)
@@ -463,7 +496,8 @@ Credentials and phone numbers live in one file, `.env`, in the project folder. I
 | Name | Used for |
 | :--- | :--- |
 | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_RECIPIENTS` | WhatsApp alerts |
-| `CLIPS_S3_ACCESS_KEY_ID`, `CLIPS_S3_SECRET_ACCESS_KEY` | video clip export to S3 |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | video clip export to S3 |
+| `SERVICE_REQUEST_AUTHORIZATION` | sent as the `Authorization` header to the service-request and media-upload endpoints (optional) |
 | `CLIPS_HTTP_AUTHORIZATION` | video clip export over HTTP (optional) |
 
 On a new machine: copy `.env.example` to `.env` and fill it in. The mail password and the camera logins are not in `.env` yet; they are still where they were (`config/system.json` defaults and `config/cameras.json`).

@@ -13,7 +13,7 @@ user for now: backend/services/scheduler.py asks for a clip for each HIGH/MEDIUM
 
 Settings: config/clips.json, read whenever it changes (no restart). A missing file means the
 defaults below: clipping on, export off. The export credentials are not in that file: they
-are in .env (CLIPS_S3_ACCESS_KEY_ID, CLIPS_S3_SECRET_ACCESS_KEY, CLIPS_HTTP_AUTHORIZATION),
+are in .env (S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, CLIPS_HTTP_AUTHORIZATION),
 which is not in git.
 
 How a clip is made
@@ -68,7 +68,7 @@ DEFAULTS: Dict[str, Any] = {
         "bucket": "",
         "region": "",
         "endpoint_url": "",                # only for S3-compatible stores (MinIO, Wasabi, R2 ...)
-                                           # keys: CLIPS_S3_ACCESS_KEY_ID / CLIPS_S3_SECRET_ACCESS_KEY in .env
+                                           # keys: S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY in .env
         # directory (a mounted disk or network share)
         "directory": "",
         # http: each file is sent with PUT to <url>/<prefix><file name>
@@ -192,34 +192,38 @@ class ClipService:
         return f"{VIDEO_URL_PREFIX}/{name}.mp4"
 
     def start_clip(self, snapshot_task: Optional[asyncio.Task], name: str,
-                   meta: Optional[Dict[str, Any]] = None) -> bool:
+                   meta: Optional[Dict[str, Any]] = None) -> Optional[asyncio.Task]:
         """
         Makes the clip `name` (from clip_name()) in a background task: waits for the snapshot,
         encodes, writes `meta` into the clip's JSON file, and exports it if the settings say so.
-        Returns at once; True when the work was started.
+        Returns at once: the task (it yields the clip's description, or None if no clip could be
+        made, and never raises), or None when there is no snapshot to work from.
         """
         if snapshot_task is None:
-            return False
+            return None
         meta = dict(meta or {})
 
-        async def run() -> None:
+        async def run() -> Optional[Dict[str, Any]]:
             try:
                 snapshot = await snapshot_task
                 info = await asyncio.to_thread(self.write_clip, snapshot, name, meta)
                 if info is None:
-                    return
+                    return None
+                info["path"] = str(self.video_dir / f"{name}.mp4")
                 export_cfg = self.load_config()["export"]
                 if export_cfg["enabled"] and str(meta.get("severity") or "").upper() in export_cfg["auto_severities"]:
                     await asyncio.to_thread(self.export_clip, name)
+                return info
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 print(f"[Clips] ❌ Clip {name} failed: {type(e).__name__}: {e}")
+                return None
 
         task = asyncio.get_running_loop().create_task(run())
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        return True
+        return task
 
     def write_clip(self, snapshot: ClipSnapshot, name: str, meta: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
         """Blocking. Encodes the snapshot to <video_dir>/<name>.mp4 and writes <name>.json beside it."""
@@ -338,8 +342,8 @@ class ClipService:
         if kind == "s3":
             missing = [label for key, label in (
                 ("bucket", "bucket (config/clips.json)"),
-                ("access_key_id", "CLIPS_S3_ACCESS_KEY_ID (.env)"),
-                ("secret_access_key", "CLIPS_S3_SECRET_ACCESS_KEY (.env)"),
+                ("access_key_id", "S3_ACCESS_KEY_ID (.env)"),
+                ("secret_access_key", "S3_SECRET_ACCESS_KEY (.env)"),
             ) if not export_cfg.get(key)]
             return f"s3: not set: {', '.join(missing)}" if missing else None
         if kind == "directory":
@@ -356,8 +360,8 @@ class ClipService:
         """
         export_cfg = dict(export_cfg or self.load_config()["export"])
         # Credentials come from .env only, never from the settings file.
-        export_cfg["access_key_id"] = self._env("CLIPS_S3_ACCESS_KEY_ID")
-        export_cfg["secret_access_key"] = self._env("CLIPS_S3_SECRET_ACCESS_KEY")
+        export_cfg["access_key_id"] = self._env("S3_ACCESS_KEY_ID")
+        export_cfg["secret_access_key"] = self._env("S3_SECRET_ACCESS_KEY")
         if self._env("CLIPS_HTTP_AUTHORIZATION"):
             export_cfg["headers"] = dict(export_cfg.get("headers") or {}, Authorization=self._env("CLIPS_HTTP_AUTHORIZATION"))
         info = self.get_clip(name)

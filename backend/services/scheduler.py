@@ -49,6 +49,7 @@ from backend.core.config import (
 )
 from backend.core.config import config_manager
 from backend.services.clip_service import clip_service
+from backend.services.service_request import service_request
 from backend.core.error_tracker import error_tracker
 
 if TYPE_CHECKING:
@@ -621,9 +622,10 @@ class DeadlineScheduler:
             clip_path=clip_service.url_for(clip_name) if clip_name else None,
         )
 
+        clip_task = None
         if clip_name:
             if alert:
-                clip_service.start_clip(clip_snapshot, clip_name, {
+                clip_task = clip_service.start_clip(clip_snapshot, clip_name, {
                     "source": "rapidalert",
                     "event_id": alert.get("id"),
                     "incident_id": alert.get("incident_id"),
@@ -634,6 +636,10 @@ class DeadlineScheduler:
                 })
             else:
                 clip_snapshot.cancel()
+        if alert:
+            # Ticket in the facility-management system (off unless config/service_request.json
+            # enables it). It waits for the clip itself, in its own background task.
+            service_request.notify(alert, clip_task)
 
         # Persist to SQLite
         if self.storage:

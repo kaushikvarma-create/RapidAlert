@@ -143,6 +143,8 @@ If the model was still warming up and returned a placeholder, the result is not 
 
 `export_clip()` sends the MP4 and the JSON to S3 (boto3, with the key pair from `.env`), a directory or an HTTP endpoint and appends the result to the JSON's `exports` list. Failures are logged and returned, never raised. The older `ClipRecorder` (a short preview stitched from the analysed frames) is still used for results that get no real clip.
 
+**Service requests** (`backend/services/service_request.py`). After the alert is raised, `_analyze_job` hands it and the clip task to `service_request.notify()`. For a `HIGH` alert that is the first of its incident and outside the camera's cooldown, a background task waits for the clip (`clip_wait_sec`), then a worker thread sends the alert JPEG and the MP4 to the system's media-upload endpoint (`multipart/form-data`: `file`, `enterprise-code`, `property-id`, `media-type`), which stores each file in its own bucket and returns its URL, and then posts the ticket as `multipart/form-data` with the single field `ServeReqData` carrying those URLs. An upload failure does not stop the ticket. Network errors and 5xx answers are retried after 5, 20 and 60 s, and each attempt's outcome is appended to `data/service_requests.jsonl`. All site values are in `config/service_request.json`.
+
 Follow-up frames span the time since the previous check, and the first label is marked "Previous check" only when a frame really sits within half a second of that moment.
 
 ---

@@ -98,7 +98,7 @@ def test_no_snapshot_when_disabled(tmp_path):
         return svc.schedule_snapshot(Buffer(seconds=1), "CAM")
 
     assert asyncio.run(run()) is None
-    assert svc.start_clip(None, "n") is False
+    assert svc.start_clip(None, "n") is None
 
 
 @needs_gst
@@ -172,7 +172,7 @@ def test_export_reports_what_is_missing(tmp_path):
     _fake_clip(svc, "CAM_1")
     assert svc.export_clip("nope") == {"ok": False, "error": "no clip named nope"}
     error = svc.export_clip("CAM_1")["error"]                  # default type s3, nothing filled in
-    assert "bucket" in error and "CLIPS_S3_SECRET_ACCESS_KEY (.env)" in error
+    assert "bucket" in error and "S3_SECRET_ACCESS_KEY (.env)" in error
     assert svc.get_clip("CAM_1")["exports"] == []
     assert svc.export_problem({"type": "ftp"}).startswith("unknown")
 
@@ -192,7 +192,7 @@ def test_export_to_s3_uses_bucket_prefix_and_content_type(tmp_path, monkeypatch)
 
     import sys
     monkeypatch.setitem(sys.modules, "boto3", FakeBoto)
-    svc = service(tmp_path, env={"CLIPS_S3_ACCESS_KEY_ID": "AK", "CLIPS_S3_SECRET_ACCESS_KEY": "SK"},
+    svc = service(tmp_path, env={"S3_ACCESS_KEY_ID": "AK", "S3_SECRET_ACCESS_KEY": "SK"},
                   export={"type": "s3", "bucket": "b", "region": "ap-south-1", "prefix": "site/",
                           "access_key_id": "IGNORED", "secret_access_key": "IGNORED"})
     _fake_clip(svc, "CAM_1")
@@ -212,7 +212,7 @@ def test_failed_export_is_reported_not_raised(tmp_path, monkeypatch, capsys):
 
     import sys
     monkeypatch.setitem(sys.modules, "boto3", FakeBoto)
-    svc = service(tmp_path, env={"CLIPS_S3_ACCESS_KEY_ID": "AK", "CLIPS_S3_SECRET_ACCESS_KEY": "SECRETKEY"},
+    svc = service(tmp_path, env={"S3_ACCESS_KEY_ID": "AK", "S3_SECRET_ACCESS_KEY": "SECRETKEY"},
                   export={"type": "s3", "bucket": "b"})
     _fake_clip(svc, "CAM_1")
     result = svc.export_clip("CAM_1")

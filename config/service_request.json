@@ -1,0 +1,23 @@
+{
+  "enabled": true,
+  "url": "https://app1.indriyn.in/facillizencerestservice/PostServiceRequest",
+  "media_upload_url": "https://app1.indriyn.in/facillizencerestservice/vi-media-upload",
+  "enterprise_code": "ALEKHYA",
+  "property_id": "PM248",
+  "device_type": "camera",
+  "severities": [
+    "HIGH"
+  ],
+  "priority_map": {
+    "HIGH": "High",
+    "MEDIUM": "Medium",
+    "LOW": "Low"
+  },
+  "category": "",
+  "camera_categories": {},
+  "bim_identifier": "",
+  "camera_bim_identifiers": {},
+  "title": "{severity} alert at {camera}",
+  "cooldown_sec": 600,
+  "clip_wait_sec": 45
+}

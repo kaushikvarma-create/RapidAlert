@@ -1,0 +1,300 @@
+"""
+Service requests — raise a ticket in the facility-management system for an alert.
+
+For each alert of the configured severities (HIGH by default) this:
+  1. waits for the alert's video clip (clip_service makes it in the background),
+  2. uploads the alert picture and the clip through the system's media-upload endpoint
+     (multipart form: file, enterprise-code, property-id, media-type = image | video). The
+     endpoint stores the file and answers {"url": ..., "key": ...}; the file lands at
+         <enterprise_code>/<property_id>/<media-type>/<ms>_<file name>
+  3. POSTs one multipart form field, "ServeReqData", holding this JSON:
+         {"Title", "Description", "EnterpriseCode", "PropertyId", "Priority", "DeviceType",
+          "Category", "BimIdentifier", "ImageUrl": [...], "videoUrl": [...]}
+
+Every site value (endpoints, enterprise code, property, category, the BIM identifier of each
+camera) is in config/service_request.json; nothing about the site is in this code. If the
+endpoints want an Authorization header, it is SERVICE_REQUEST_AUTHORIZATION in .env.
+
+One request per incident (follow-up checks do not raise another) and at most one per camera
+in cooldown_sec. Nothing here can delay or break an alert: notify() only schedules a
+background task, and every failure ends as a log line and a record in
+data/service_requests.jsonl, which keeps what was sent and what came back.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import re
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from backend.core import env as env_file
+from backend.core.config import CONFIG_DIR, DATA_DIR
+
+SERVICE_REQUEST_CONFIG_PATH = CONFIG_DIR / "service_request.json"
+SERVICE_REQUEST_LOG_PATH = DATA_DIR / "service_requests.jsonl"
+
+DEFAULTS: Dict[str, Any] = {
+    "enabled": False,
+    "url": "",                         # the PostServiceRequest endpoint
+    "media_upload_url": "",            # the media-upload endpoint
+    "enterprise_code": "",
+    "property_id": "",
+    "device_type": "camera",
+    "severities": ["HIGH"],
+    "priority_map": {"HIGH": "High", "MEDIUM": "Medium", "LOW": "Low"},
+    "category": "",                    # default Category
+    "camera_categories": {},           # camera name -> Category, where it differs
+    "bim_identifier": "",              # default BimIdentifier
+    "camera_bim_identifiers": {},      # camera name -> BimIdentifier
+    "title": "{severity} alert at {camera}",
+    "cooldown_sec": 600,
+    "clip_wait_sec": 45,               # how long to wait for the video clip before sending without it
+}
+
+RETRY_DELAYS = (5, 20, 60)
+HTTP_TIMEOUT_SEC = 30
+UPLOAD_TIMEOUT_SEC = 120
+
+
+def _slug(text: Any) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", str(text or "")).strip("_") or "camera"
+
+
+class ServiceRequestNotifier:
+    def __init__(self, config_path: Path = SERVICE_REQUEST_CONFIG_PATH,
+                 log_path: Path = SERVICE_REQUEST_LOG_PATH, env_get=env_file.get):
+        self.config_path = Path(config_path)
+        self.log_path = Path(log_path)
+        self._env = env_get
+        self._last_sent: Dict[str, float] = {}
+        self._sent_incidents: Dict[str, float] = {}
+        self._tasks: set = set()
+
+    # ── Settings ─────────────────────────────────────────────────────
+
+    def load_config(self) -> Dict[str, Any]:
+        cfg = json.loads(json.dumps(DEFAULTS))
+        try:
+            if self.config_path.exists():
+                data = json.loads(self.config_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    cfg.update(data)
+        except Exception as e:
+            print(f"[ServiceRequest] ⚠️ Could not read {self.config_path.name}: {e}")
+            cfg["enabled"] = False
+        cfg["severities"] = [str(s).upper() for s in cfg.get("severities") or []]
+        return cfg
+
+    @staticmethod
+    def config_problem(cfg: Dict[str, Any]) -> Optional[str]:
+        if not cfg.get("enabled"):
+            return "disabled"
+        for key in ("url", "enterprise_code", "property_id"):
+            if not str(cfg.get(key) or "").strip():
+                return f"{key} is empty in config/service_request.json"
+        return None
+
+    @staticmethod
+    def upload_problem(cfg: Dict[str, Any]) -> Optional[str]:
+        return None if str(cfg.get("media_upload_url") or "").strip() else "media_upload_url is empty in config/service_request.json"
+
+    # ── Deciding what is sent ────────────────────────────────────────
+
+    def should_send(self, alert: dict, cfg: Dict[str, Any], now: Optional[float] = None) -> bool:
+        now = time.time() if now is None else now
+        if str(alert.get("severity") or "").upper() not in cfg["severities"]:
+            return False
+        if str(alert.get("activity") or "") == "MANUAL_TEST":
+            return False
+        incident = alert.get("incident_id")
+        if incident and incident in self._sent_incidents:
+            return False
+        cooldown = float(cfg.get("cooldown_sec") or 0)
+        cam = str(alert.get("cam") or "")
+        return not (cooldown > 0 and now - self._last_sent.get(cam, 0.0) < cooldown)
+
+    def notify(self, alert: dict, clip_task: Optional[asyncio.Task] = None) -> bool:
+        """Called for every alert. Returns True when a request was scheduled. Never raises, never waits."""
+        try:
+            cfg = self.load_config()
+            if self.config_problem(cfg) is not None:
+                return False
+            now = time.time()
+            if not self.should_send(alert, cfg, now):
+                return False
+            self._last_sent[str(alert.get("cam") or "")] = now
+            if alert.get("incident_id"):
+                self._sent_incidents[alert["incident_id"]] = now
+            for key in [k for k, t in self._sent_incidents.items() if now - t > 24 * 3600]:
+                del self._sent_incidents[key]
+            task = asyncio.get_running_loop().create_task(self._run(alert, cfg, clip_task))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+            return True
+        except Exception as e:
+            print(f"[ServiceRequest] ⚠️ notify failed: {type(e).__name__}: {e}")
+            return False
+
+    async def _run(self, alert: dict, cfg: Dict[str, Any], clip_task: Optional[asyncio.Task]) -> None:
+        clip_path = None
+        if clip_task is not None:
+            try:
+                info = await asyncio.wait_for(asyncio.shield(clip_task), timeout=float(cfg.get("clip_wait_sec") or 45))
+                clip_path = (info or {}).get("path")
+            except Exception as e:
+                print(f"[ServiceRequest] ⚠️ No clip for {alert.get('cam')} ({type(e).__name__}); sending without video")
+        try:
+            await asyncio.to_thread(self.submit, alert, cfg, clip_path)
+        except Exception as e:
+            print(f"[ServiceRequest] ❌ Request for {alert.get('cam')} failed: {type(e).__name__}: {e}")
+
+    # ── Building ─────────────────────────────────────────────────────
+
+    def media_plan(self, alert: dict, cfg: Dict[str, Any], clip_path: Optional[str]) -> List[Dict[str, Any]]:
+        """What would be uploaded: one entry per file (media-type, file name, where the bytes come from)."""
+        cam = _slug(alert.get("cam"))
+        plan: List[Dict[str, Any]] = []
+        if alert.get("thumbnail_b64"):
+            plan.append({"kind": "image", "filename": f"{cam}.jpeg", "content_type": "image/jpeg", "b64": alert["thumbnail_b64"]})
+        if clip_path and Path(clip_path).exists():
+            plan.append({"kind": "video", "filename": f"{cam}.mp4", "content_type": "video/mp4", "path": str(clip_path)})
+        return plan
+
+    def build_payload(self, alert: dict, cfg: Dict[str, Any], image_urls: List[str], video_urls: List[str]) -> Dict[str, Any]:
+        cam = str(alert.get("cam") or "")
+        severity = str(alert.get("severity") or "").upper()
+        when = str(alert.get("timestamp") or time.strftime("%Y-%m-%d %H:%M:%S"))
+        observation = re.sub(r"\s+", " ", str(alert.get("observation") or "")).strip() or "No description"
+        title = str(cfg["title"]).format(severity=severity, camera=cam, time=when[-8:])
+        return {
+            "Title": title[:150],
+            "Description": f"{observation} (Camera {cam}, {when})",
+            "EnterpriseCode": cfg["enterprise_code"],
+            "PropertyId": cfg["property_id"],
+            "Priority": (cfg.get("priority_map") or {}).get(severity, severity.title()),
+            "DeviceType": cfg["device_type"],
+            "Category": (cfg.get("camera_categories") or {}).get(cam) or cfg.get("category") or "",
+            "BimIdentifier": (cfg.get("camera_bim_identifiers") or {}).get(cam) or cfg.get("bim_identifier") or "",
+            "ImageUrl": image_urls,
+            "videoUrl": video_urls,
+        }
+
+    # ── Sending (blocking: run in a worker thread) ───────────────────
+
+    def submit(self, alert: dict, cfg: Dict[str, Any], clip_path: Optional[str] = None, dry_run: bool = False) -> Dict[str, Any]:
+        """
+        Uploads the media and posts the request. With dry_run nothing leaves the machine: the
+        result shows the files and the payload that would be used (media URLs are placeholders,
+        since the real ones come back from the upload).
+        """
+        plan = self.media_plan(alert, cfg, clip_path)
+        problem = self.upload_problem(cfg)
+        uploaded: Dict[str, List[str]] = {"image": [], "video": []}
+        media: List[Dict[str, Any]] = []
+        notes: List[str] = []
+        for item in plan:
+            entry = {"kind": item["kind"], "filename": item["filename"]}
+            if dry_run:
+                entry["url"] = f"<url returned by the upload of {item['filename']}>"
+                uploaded[item["kind"]].append(entry["url"])
+            elif problem:
+                pass
+            else:
+                try:
+                    reply = self._upload(cfg, item)
+                    entry.update(url=reply["url"], key=reply.get("key"))
+                    uploaded[item["kind"]].append(reply["url"])
+                except Exception as e:
+                    notes.append(f"{item['kind']} upload failed: {type(e).__name__}: {str(e)[:200]}")
+                    print(f"[ServiceRequest] ⚠️ {item['kind']} upload for {alert.get('cam')} failed: {type(e).__name__}: {str(e)[:200]}")
+            media.append(entry)
+        if plan and problem:
+            notes.append(f"media not uploaded: {problem}")
+            if not dry_run:
+                print(f"[ServiceRequest] ⚠️ Media for {alert.get('cam')} not uploaded: {problem}")
+
+        payload = self.build_payload(alert, cfg, uploaded["image"], uploaded["video"])
+        result: Dict[str, Any] = {"payload": payload, "media": media, "notes": notes}
+        if dry_run:
+            result["sent"] = False
+            return result
+
+        ok, status, body = self._post(cfg, payload)
+        result.update(sent=ok, status=status, response=body)
+        mark = "✅" if ok else "❌"
+        print(f"[ServiceRequest] {mark} {payload['Priority']} request for {alert.get('cam')}: HTTP {status} "
+              f"| {len(uploaded['image'])} image, {len(uploaded['video'])} video | {str(body)[:160]}")
+        self._record(alert, result)
+        return result
+
+    def _headers(self) -> Dict[str, str]:
+        auth = self._env("SERVICE_REQUEST_AUTHORIZATION")
+        return {"Authorization": auth} if auth else {}
+
+    def _upload(self, cfg: Dict[str, Any], item: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        One file to the media-upload endpoint. Returns its answer, {"url": ..., "key": ...}.
+        Network errors and 5xx are retried; anything else without a "url" raises.
+        """
+        import requests
+        if item.get("path"):
+            content = Path(item["path"]).read_bytes()
+        else:
+            content = base64.b64decode(str(item["b64"]).split(",", 1)[-1])
+        fields = {"enterprise-code": cfg["enterprise_code"], "property-id": cfg["property_id"], "media-type": item["kind"]}
+        error = "not attempted"
+        for delay in (0,) + RETRY_DELAYS:
+            if delay:
+                time.sleep(delay)
+            try:
+                resp = requests.post(cfg["media_upload_url"], data=fields, headers=self._headers(), timeout=UPLOAD_TIMEOUT_SEC,
+                                     files={"file": (item["filename"], content, item["content_type"])})
+            except requests.RequestException as e:
+                error = f"network error ({type(e).__name__})"
+                continue
+            if resp.status_code >= 500 or resp.status_code == 429:
+                error = f"HTTP {resp.status_code}"
+                continue
+            try:
+                reply = resp.json()
+            except ValueError:
+                reply = None
+            if resp.status_code < 300 and isinstance(reply, dict) and reply.get("url"):
+                return reply
+            raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+        raise RuntimeError(error)
+
+    def _post(self, cfg: Dict[str, Any], payload: Dict[str, Any]) -> Tuple[bool, int, str]:
+        """multipart/form-data with the single field ServeReqData. Network errors and 5xx are retried."""
+        import requests
+        headers = self._headers()
+        body = json.dumps(payload, ensure_ascii=False)
+        status, text = 0, "not attempted"
+        for delay in (0,) + RETRY_DELAYS:
+            if delay:
+                time.sleep(delay)
+            try:
+                resp = requests.post(cfg["url"], files={"ServeReqData": (None, body)}, headers=headers, timeout=HTTP_TIMEOUT_SEC)
+                status, text = resp.status_code, resp.text[:1000]
+            except requests.RequestException as e:
+                status, text = 0, f"network error ({type(e).__name__})"
+                continue
+            if status < 500 and status != 429:
+                break
+        return 200 <= status < 300, status, text
+
+    def _record(self, alert: dict, result: Dict[str, Any]) -> None:
+        try:
+            entry = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "event_id": alert.get("id"), "cam": alert.get("cam"), **result}
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.log_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except Exception as e:
+            print(f"[ServiceRequest] ⚠️ Could not write {self.log_path.name}: {e}")
+
+
+service_request = ServiceRequestNotifier()
