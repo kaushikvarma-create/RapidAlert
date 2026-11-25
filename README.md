@@ -282,7 +282,7 @@ Emails go through Gmail SMTP using `report_sender_email` / `report_sender_passwo
 
 That is 8 reports a day. Which windows are sent is set by `report_windows_hours` (default `[6, 12, 24]`), and the slots that get a 24-hour report by `report_24h_slot_hours` (default `[6, 12]`). A slot missed by up to 10 minutes (for example during a restart) is still served.
 
-Each report contains: headline counts, a written summary produced by the model, a numbered table of every camera with its peak person count and the time of that peak, the HIGH and MEDIUM incidents with a snapshot each (the 20 most important, HIGH before MEDIUM, shown in time order), and one card per camera with a short description of its period and up to two pictures. Pictures are shown whole, never cropped. In the PDF, each event the summary mentions is a link that jumps to that event's row in the incident table.
+Each report contains: headline counts, a written summary produced by the model, a numbered table of every camera with its peak person count and the time of that peak, the HIGH and MEDIUM incidents with a snapshot each (the 20 most important, HIGH before MEDIUM, shown in time order), and one card per camera with a short description of its period and up to two pictures. Pictures are shown whole, never cropped. In the PDF, each event the summary mentions is a link that jumps to that event's row in the incident table, followed by that row's number in brackets (the table's No. column), so the row can also be found in a PDF viewer that does not follow links.
 
 * The last **210** reports are kept in `data/reports/` (about 26 days); older ones are deleted.
 * Branding: `report_site_name`, `report_provider_name`, `report_title`, `report_site_logo`, `report_provider_logo`.

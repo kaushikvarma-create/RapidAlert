@@ -296,6 +296,40 @@ class ReportingService:
         return cls._tidy(cls._EVENT_MARK.sub(r"\1", text or "")).strip()
 
     @classmethod
+    def _fix_cited_times(cls, text: str, events: list[dict]) -> str:
+        """
+        Corrects a wrong clock time written straight after a marked event. The model cites the
+        event by ID and then repeats its camera and time from the list ("[words](E4) at CAMERA at
+        HH:MM:SS"); it sometimes copies the time of a different line. The ID and the camera
+        identify the event, so the time is taken from the event itself (seen 2026-11-25: an
+        ENTRY_GATE event of 14:46:03 written with the 09:44:07 of another camera's event, which
+        also made the time link open a different row from the words beside it).
+
+        Only that exact shape is touched, and only when the camera named is the cited event's own.
+        """
+        if not text or not events:
+            return text or ""
+        by_ref = {str(e["ref"]): e for e in events if e.get("ref")}
+
+        def fix(m: re.Match) -> str:
+            ev = by_ref.get(m.group("ref"))
+            ts = str(ev.get("ts", "")) if ev else ""
+            if not ev or m.group("cam") != str(ev.get("cam", "")) or len(ts) != 8:
+                return m.group(0)
+            told = m.group("time")
+            if told == ts or (len(told) == 5 and ts.startswith(told + ":")):
+                return m.group(0)
+            return m.group(0)[: m.start("time") - m.start()] + (ts if len(told) == 8 else ts[:5])
+
+        return cls._CITED_TIME.sub(fix, text)
+
+    # "[words](E4) at CAMERA at 14:46:03": the mark, the camera named after it, and the time.
+    _CITED_TIME = re.compile(
+        r"\[[^\[\]]{1,240}\]\(\s*(?P<ref>E\d{1,3})\s*\)\s+at\s+(?P<cam>[^\s,;]+)\s+at\s+"
+        r"(?P<time>(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)(?![\d:])"
+    )
+
+    @classmethod
     def _link_summary_to_events(cls, text: str, table_events: list[dict]) -> str:
         """
         The written summary as HTML for the PDF, with every reference to a flagged event turned
@@ -318,7 +352,10 @@ class ReportingService:
             out.append(cls._link_times(cls._tidy(text[pos:m.start()]), table_events))
             ev = by_ref.get(m.group(2))
             if ev is not None:
-                out.append(f'<a class="ev-link" href="#ev-{ev["id"]}">{_html_mod.escape(m.group(1))}</a>')
+                # "[7]" = the row's No. in the incident table. A viewer that ignores links, or
+                # jumps only to the page, still lets the reader find the row by this number.
+                no = f'&nbsp;[{ev["no"]}]' if ev.get("no") else ""
+                out.append(f'<a class="ev-link" href="#ev-{ev["id"]}">{_html_mod.escape(m.group(1))}{no}</a>')
             else:
                 out.append(cls._link_times(m.group(1), table_events))
             pos = m.end()
@@ -375,6 +412,67 @@ class ReportingService:
             pos = m.end()
         out.append(esc(text[pos:]))
         return "".join(out)
+
+    @staticmethod
+    def _explicit_link_targets(pdf_path: Path) -> int:
+        """
+        Rewrites the PDF's internal links so each one carries its own target (page + position)
+        instead of a name to look up. WeasyPrint writes links as named destinations; PDF viewers
+        that do not read the document's name table do nothing when such a link is tapped. The
+        positions are the ones WeasyPrint computed, raised a few points so the row's top edge shows.
+
+        Returns the number of links rewritten. Never raises and never leaves a damaged file: the
+        new PDF is written beside the original and swapped in only when it has the same page count.
+        """
+        tmp_path = Path(str(pdf_path) + ".links.tmp")
+        try:
+            from pypdf import PdfReader, PdfWriter
+            from pypdf.generic import ArrayObject, FloatObject, NameObject, NullObject
+
+            reader = PdfReader(str(pdf_path))
+            targets: Dict[str, tuple] = {}
+            for name, dest in reader.named_destinations.items():
+                page_no = reader.get_destination_page_number(dest)
+                if page_no is None or page_no < 0 or dest.get("/Top") is None:
+                    continue
+                targets[str(name)] = (page_no, float(dest.get("/Left") or 0), float(dest["/Top"]))
+            if not targets:
+                return 0
+
+            writer = PdfWriter(clone_from=reader)
+            changed = 0
+            for page in writer.pages:
+                for ref in page.get("/Annots") or []:
+                    annot = ref.get_object()
+                    name = annot.get("/Dest")
+                    if annot.get("/Subtype") != "/Link" or not isinstance(name, str) or name not in targets:
+                        continue
+                    page_no, left, top = targets[name]
+                    target_page = writer.pages[page_no]
+                    page_top = float(target_page.mediabox.top)
+                    annot[NameObject("/Dest")] = ArrayObject([
+                        target_page.indirect_reference,
+                        NameObject("/XYZ"),
+                        FloatObject(round(left, 2)),
+                        FloatObject(round(min(page_top, top + 6.0), 2)),
+                        NullObject(),                      # keep the reader's zoom
+                    ])
+                    changed += 1
+            if not changed:
+                return 0
+            with open(tmp_path, "wb") as f:
+                writer.write(f)
+            if len(PdfReader(str(tmp_path)).pages) != len(reader.pages):
+                raise ValueError("page count changed while rewriting links")
+            os.replace(tmp_path, pdf_path)
+            return changed
+        except Exception as e:
+            print(f"[ReportService] ⚠️ Could not rewrite PDF link targets (links stay as written): {e}")
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+            return 0
 
     def _get_camera_key_frames(
         self,
@@ -702,6 +800,8 @@ class ReportingService:
         for i, ev in enumerate(summary_events, 1):
             ev["ref"] = f"E{i}"                   # the ID the summary's links cite (same dicts as the table rows)
         selected_events.sort(key=lambda x: x["mtime"])
+        for i, ev in enumerate(selected_events, 1):
+            ev["no"] = i                          # the "No." column of the table, cited by the summary's links
 
         # Per-camera figures. Nothing here depends on a camera's name, so the report works for
         # whatever cameras are configured. "Peak persons" is the 95th percentile of the per-check
@@ -777,6 +877,7 @@ class ReportingService:
         written_summary_marked = self._get_written_summary(
             shift_label, time_window, stats, summary_events, routines, total_counts
         )
+        written_summary_marked = self._fix_cited_times(written_summary_marked, summary_events)
         written_summary = self._plain_summary(written_summary_marked)
 
         # Render PDF via Jinja2 + WeasyPrint
@@ -825,6 +926,7 @@ class ReportingService:
         output_pdf_path = self.reports_dir / pdf_filename
 
         weasyprint.HTML(string=html_content).write_pdf(str(output_pdf_path))
+        self._explicit_link_targets(output_pdf_path)
         print(f"[ReportService] ✅ Executive PDF report compiled: {output_pdf_path}")
 
         # Build summary JSON

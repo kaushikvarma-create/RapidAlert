@@ -7,3 +7,4 @@ numpy
 Pillow
 torch
 transformers
+pypdf            # report PDFs: rewrites link targets (optional; skipped if missing)

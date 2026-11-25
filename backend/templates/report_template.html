@@ -331,6 +331,7 @@
         .ws-text { font-size: 9.5px; line-height: 1.55; color: #1f2933; }
         /* An event time in the summary that jumps to its row in the incident table. */
         .ws-text a.ev-link { color: #b4541f; font-weight: 700; text-decoration: underline; }
+        .ws-note { font-size: 7.5px; color: #6b7280; margin-top: 5px; }
     </style>
 </head>
 <body>
@@ -359,6 +360,9 @@
         <div class="ws-label">Written Summary</div>
         {# written_summary_html = the same text with event times linked to their rows in table 2 #}
         <div class="ws-text">{% if written_summary_html %}{{ written_summary_html }}{% else %}{{ written_summary | e }}{% endif %}</div>
+        {% if written_summary_html and 'ev-link' in written_summary_html %}
+        <div class="ws-note">Underlined text opens its incident in section 2. A number in brackets, such as [3], is that incident's No. in the section 2 table.</div>
+        {% endif %}
     </div>
     {% endif %}
 
@@ -388,16 +392,20 @@
     <table class="data-table" id="logs-table">
         <thead>
             <tr>
+                <th style="width: 5%; text-align: center;">No.</th>
                 <th style="width: 10%;">Time</th>
                 <th style="width: 13%;">Camera</th>
                 <th style="width: 13%; text-align: center;">Severity / Type</th>
-                <th style="width: 42%;">Observation &amp; Scene Details</th>
-                <th style="width: 22%; text-align: center;">Evidence Snapshot</th>
+                <th style="width: 38%;">Observation &amp; Scene Details</th>
+                <th style="width: 21%; text-align: center;">Evidence Snapshot</th>
             </tr>
         </thead>
         <tbody>
             {% for ev in all_events %}
             <tr id="ev-{{ ev.id }}">
+                {# The number the written summary cites in brackets, so a row can be found even in a
+                   PDF viewer that ignores links or only jumps to the page. #}
+                <td style="text-align: center;"><b>{{ ev.no }}</b></td>
                 <td><b>{{ ev.ts }}</b></td>
                 <td>{{ ev.cam }}</td>
                 <td class="sev-cell">
@@ -417,7 +425,7 @@
             </tr>
             {% endfor %}
             {% if not all_events %}
-            <tr><td colspan="5" class="no-records">✔ No high or medium severity anomalies detected during this shift period. All zones normal.</td></tr>
+            <tr><td colspan="6" class="no-records">✔ No high or medium severity anomalies detected during this shift period. All zones normal.</td></tr>
             {% endif %}
         </tbody>
     </table>
