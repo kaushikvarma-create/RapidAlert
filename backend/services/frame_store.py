@@ -371,6 +371,12 @@ class FrameStore:
             )
             return ""
 
+    def get_buffered_frames(self, cam_name: str) -> list[Tuple[np.ndarray, float]]:
+        """Every buffered (frame, monotonic time) of a camera, oldest first. Frames are not copied."""
+        with self._mutex:
+            q = self._store.get(cam_name)
+            return list(q) if q else []
+
     def list_cameras(self) -> list[str]:
         with self._lock:
             return list(self._store.keys())

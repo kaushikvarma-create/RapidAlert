@@ -8,3 +8,4 @@ Pillow
 torch
 transformers
 pypdf            # report PDFs: rewrites link targets (optional; skipped if missing)
+boto3            # video clip export to S3 (optional; only needed for that export type)

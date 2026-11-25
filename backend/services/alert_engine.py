@@ -17,10 +17,18 @@ class AlertEngine:
     def __init__(self, max_alerts: int = 200):
         self._alerts: deque = deque(maxlen=max_alerts)
         self._broadcast_fn: Optional[Callable] = None
+        self._notify_fn: Optional[Callable] = None
 
     def set_broadcaster(self, fn: Callable) -> None:
         """Inject the async broadcast function (from WSManager)."""
         self._broadcast_fn = fn
+
+    def set_notifier(self, fn: Callable) -> None:
+        """
+        Inject an outside notifier (WhatsApp). It is called with every alert, decides for itself
+        what to send, and must return at once: sending happens in its own background task.
+        """
+        self._notify_fn = fn
 
     def _get_trigger_conditions(self):
         """Dynamic retrieval of alert trigger levels from configuration."""
@@ -207,6 +215,12 @@ class AlertEngine:
             "labels": labels or [],
         }
         self._alerts.append(alert)
+
+        if self._notify_fn:
+            try:
+                self._notify_fn(alert)
+            except Exception as exc:
+                print(f"[AlertEngine] ⚠️ Outside notifier failed for {event_id}: {type(exc).__name__}: {exc}")
 
         if self._broadcast_fn:
             try:

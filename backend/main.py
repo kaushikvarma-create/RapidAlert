@@ -96,6 +96,8 @@ from backend.services.metrics_monitor import metrics_loop
 from backend.services.scene_trigger import SceneTriggerEngine
 from backend.services.watchdog import SystemWatchdog
 from backend.services.watchdog_emailer import WatchdogEmailer
+from backend.services.whatsapp_notifier import whatsapp_notifier
+from backend.services.clip_service import clip_service
 from backend.services.container_manager import container_manager
 from backend.services.mediamtx_service import mediamtx_service, get_safe_cam_slug
 from backend.services.network_service import NetworkService
@@ -176,6 +178,7 @@ scheduler = DeadlineScheduler(
 scheduler.incident_frames_max_sets = getattr(sys_cfg, "incident_frames_max_sets", 100000)
 scheduler.incident_frames_max_gb = getattr(sys_cfg, "incident_frames_max_gb", 11.5)
 alert_engine.set_broadcaster(ws_manager.broadcast)
+alert_engine.set_notifier(whatsapp_notifier.notify)   # HIGH alerts to WhatsApp, if config/whatsapp.json enables it
 error_tracker.set_broadcaster(ws_manager.broadcast)
 error_tracker.set_watchdog_emailer(watchdog_emailer)
 
@@ -1061,6 +1064,41 @@ async def api_update_prompts(body: PromptBody):
 @app.get("/api/alerts")
 def api_get_alerts(n: int = 50):
     return alert_engine.get_recent(n)
+
+
+# ── Video clips (backend/services/clip_service.py) ──────────────────
+
+@app.get("/api/clips")
+async def api_list_clips(limit: int = 200):
+    """Stored video clips, newest first, each with its description and where it has been exported."""
+    return await asyncio.to_thread(clip_service.list_clips, limit)
+
+
+@app.post("/api/clips/{name}/export", dependencies=[Depends(require_admin)])
+async def api_export_clip(name: str):
+    """Copies one stored clip to the destination set in config/clips.json (S3, folder or HTTP)."""
+    result = await asyncio.to_thread(clip_service.export_clip, name)
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error", "export failed"))
+    return result
+
+
+@app.post("/api/cameras/{name}/clip", dependencies=[Depends(require_admin)])
+async def api_cut_clip_now(name: str, export: bool = False):
+    """Cuts a clip of the camera's most recent seconds (seconds_before + seconds_after) right now."""
+    if not frame_store.has_frames(name):
+        raise HTTPException(status_code=404, detail=f"No frames buffered for camera {name}")
+    cfg = clip_service.load_config()
+    center = time.monotonic() - cfg["seconds_after"]
+    snapshot = await asyncio.to_thread(clip_service.take_snapshot, frame_store, name, center)
+    clip_name = clip_service.clip_name(name, snapshot.center_wall, "MANUAL")
+    info = await asyncio.to_thread(clip_service.write_clip, snapshot, clip_name, {"source": "manual"})
+    if info is None:
+        raise HTTPException(status_code=500, detail="The clip could not be made (see the backend log)")
+    info["url"] = clip_service.url_for(clip_name)
+    if export:
+        info["export"] = await asyncio.to_thread(clip_service.export_clip, clip_name)
+    return info
 
 
 @app.get("/api/alerts/{alert_id}")

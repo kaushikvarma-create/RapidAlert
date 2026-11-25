@@ -1,0 +1,25 @@
+{
+  "enabled": true,
+  "severities": [
+    "HIGH",
+    "MEDIUM"
+  ],
+  "seconds_before": 6,
+  "seconds_after": 6,
+  "jpeg_quality": 85,
+  "bitrate_kbps": 2000,
+  "retention_days": 7,
+  "max_gb": 5,
+  "export": {
+    "enabled": false,
+    "auto_severities": [],
+    "type": "s3",
+    "prefix": "rapidalert/",
+    "bucket": "",
+    "region": "",
+    "endpoint_url": "",
+    "directory": "",
+    "url": "",
+    "headers": {}
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "enabled": false,
+  "api_version": "v25.0",
+  "severities": [
+    "HIGH"
+  ],
+  "template_name": "high_alert",
+  "template_language": "en",
+  "template_header_image": true,
+  "fallback_text_template": "",
+  "cooldown_sec": 600
+}

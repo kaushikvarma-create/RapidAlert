@@ -29,6 +29,7 @@ from backend.core.config import (
 )
 from backend.core.config import config_manager
 from backend.core.error_tracker import error_tracker
+from backend.services.clip_service import clip_service
 
 
 # Frames sent to the model for a trigger, in seconds relative to the trigger frame: the lead-up
@@ -513,6 +514,10 @@ class SceneTriggerEngine:
                 "thumbnail_b64": high_res_snap,
                 "labels": labels,
                 "priority": 0,  # High priority incident
+                # The video around the trigger frame has to be copied out of the 20 s buffer now:
+                # the model's answer comes too late for it (see clip_service). None if clipping is off.
+                "clip_center_ts": trigger_frame_ts,
+                "clip_snapshot": clip_service.schedule_snapshot(self.frame_store, cam_name, trigger_frame_ts),
             }
 
             # Queue for Cosmos Reason2 8B evaluation

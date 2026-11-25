@@ -48,6 +48,7 @@ from backend.core.config import (
     HIGH_RES_JPEG_QUALITY,
 )
 from backend.core.config import config_manager
+from backend.services.clip_service import clip_service
 from backend.core.error_tracker import error_tracker
 
 if TYPE_CHECKING:
@@ -483,6 +484,7 @@ class DeadlineScheduler:
             frames_b64 = job["frames_b64"]
             thumbs_b64 = job.get("thumbs_b64", [])
             frame_timestamps = job.get("frame_timestamps")
+            clip_center_mono = job.get("clip_center_ts")
             high_res_snap = (
                 job.get("thumbnail_b64")
                 or self.frame_store.get_snapshot_b64(cam_name, max_w=HIGH_RES_FRAME_WIDTH, quality=HIGH_RES_JPEG_QUALITY)
@@ -494,6 +496,7 @@ class DeadlineScheduler:
             selected = self.frame_store.get_temporal_frames(cam_name, count=4, span_sec=10.0)
             raw_frames = [frame for frame, _ in selected]
             mono_ts = [ts for _, ts in selected]
+            clip_center_mono = mono_ts[-1] if mono_ts else None
             frames_b64 = self.frame_store.encode_frames(raw_frames, max_w=_cfg.vlm_frame_width, quality=_cfg.vlm_frame_quality)
             thumbs_b64 = self.frame_store.encode_frames(raw_frames, max_w=TEMPORAL_THUMB_WIDTH, quality=TEMPORAL_THUMB_QUALITY)
             frame_timestamps = [time.time() + (ts - time.monotonic()) for ts in mono_ts]
@@ -584,6 +587,22 @@ class DeadlineScheduler:
 
         # Alert check based on Cosmos 8B result with high-resolution frame
         latest_thumb = high_res_snap or (thumbs_b64[-1] if thumbs_b64 else None)
+
+        # Real video of the event (6 s before to 6 s after by default) for results worth a clip.
+        # Motion triggers and follow-ups copied their window when the job was built; a routine
+        # check that turns out HIGH/MEDIUM copies it now, while the buffer still holds it. Only the
+        # name is settled here: the encoding runs in the background so the alert is not held up.
+        clip_snapshot = job.get("clip_snapshot")
+        clip_name = None
+        if clip_center_mono is not None and clip_service.wants(res.get("severity")):
+            if clip_snapshot is None:
+                clip_snapshot = clip_service.schedule_snapshot(self.frame_store, cam_name, clip_center_mono)
+            if clip_snapshot is not None:
+                clip_name = clip_service.clip_name(
+                    cam_name, time.time() + (clip_center_mono - time.monotonic()), res.get("severity"))
+        elif clip_snapshot is not None:
+            clip_snapshot.cancel()          # not needed; frees the copied frames
+
         alert = await self.alert_engine.process(
             cam_name=cam_name,
             result=res,
@@ -599,7 +618,22 @@ class DeadlineScheduler:
             latency=latency,
             cycle=cycle,
             delay_sec=followup_delay,
+            clip_path=clip_service.url_for(clip_name) if clip_name else None,
         )
+
+        if clip_name:
+            if alert:
+                clip_service.start_clip(clip_snapshot, clip_name, {
+                    "source": "rapidalert",
+                    "event_id": alert.get("id"),
+                    "incident_id": alert.get("incident_id"),
+                    "trigger_mode": alert.get("trigger_mode"),
+                    "severity": alert.get("severity"),
+                    "safety": alert.get("safety"),
+                    "observation": alert.get("observation"),
+                })
+            else:
+                clip_snapshot.cancel()
 
         # Persist to SQLite
         if self.storage:
@@ -820,6 +854,8 @@ class DeadlineScheduler:
                 "thumbnail_b64": high_res_snap,
                 "labels": followup_labels,
                 "trigger_time": time.monotonic(),
+                "clip_center_ts": mono_ts[-1],
+                "clip_snapshot": clip_service.schedule_snapshot(self.frame_store, cam_name, mono_ts[-1]),
             }
             await self._queue.put((0, self._next_seq(), followup_job))
             print(f"[Scheduler] 🔄 Queued follow-up #{cycle} for {cam_name} (Parent: {parent_id})")

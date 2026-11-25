@@ -198,6 +198,72 @@ Memory is unified on the Thor (CPU and GPU share 122 GiB usable). Measured on 20
 * **Alerts**: a result raises an alert when its severity is in `alert_severity_triggers` (`HIGH`, `MEDIUM`) or its safety is in `alert_safety_triggers` (`DANGER`, `WARNING`). The dashboard's alert list holds the latest 200 in memory and starts empty after a backend restart; the analyses behind them are stored and stay in the history and the reports.
 * **Follow-ups**: when a result is `HIGH` (or safety `DANGER`) the camera is checked again after `followup_interval_sec` (10 s) at priority 0. With `persistent_followup` on, this repeats while the result stays elevated, up to `followup_max_cycles` (6). It stops as soon as severity drops. The follow-up prompt includes what the previous check saw.
 * **Per-camera policy**: `severe_incidents` and `low_incidents` in a camera's config are the two checklists the model is given for that camera.
+* **Video clips**: every `HIGH` and `MEDIUM` result gets a 12-second video clip that can be exported to S3 or elsewhere; see [Video clips](#video-clips).
+* **WhatsApp**: every `HIGH` alert can also be sent to WhatsApp numbers through Meta's WhatsApp Business Cloud API, with the alert picture. Off until `config/whatsapp.json` is filled in; see [WhatsApp alerts](#whatsapp-alerts).
+
+### Video clips
+
+`backend/services/clip_service.py` makes a real video clip of every `HIGH` and `MEDIUM` result: the camera's own frames from **6 s before to 6 s after** the event (12 s at 5 fps, 1280 px wide), as an H.264 MP4 that plays in any browser or phone. The alert on the dashboard plays this clip. Beside each clip is a `.json` file with the camera, event time, severity, observation and event ID, so a clip is understandable on its own wherever it is copied.
+
+* **Where:** `data/clips/video/`, served at `/clips/video/<name>.mp4`. Names look like `C_BLOCK_GF_CORR_20261125_185128_HIGH.mp4`.
+* **Kept:** `retention_days` (7), and the oldest are removed first above `max_gb` (5).
+* **Other results** (`LOW` motion events) keep the older preview made from the analysed frames.
+* **On request:** `POST /api/cameras/{name}/clip` (admin) cuts a clip of a camera's last 12 s right now; add `?export=true` to send it out as well.
+
+**Export** copies a clip and its `.json` to an S3 bucket (AWS or any S3-compatible store), a folder (a mounted disk or network share) or an HTTP endpoint (`PUT`). It can run automatically for chosen severities, or whenever needed:
+
+```bash
+python3 scripts/clip_tool.py list
+```
+
+```bash
+python3 scripts/clip_tool.py export --pending
+```
+
+`export NAME` sends one clip and `export --since-hours 24` sends a day's worth; `POST /api/clips/{name}/export` (admin) does the same from the API. Each export is recorded in the clip's `.json`.
+
+Settings are in `config/clips.json`, read whenever the file changes (no restart). The storage credentials are not in that file; they are in [`.env`](#env-credentials).
+
+| Key | Meaning |
+| :--- | :--- |
+| `enabled` (`true`) | make clips at all |
+| `severities` (`["HIGH", "MEDIUM"]`) | which results get a clip |
+| `seconds_before`, `seconds_after` (6, 6) | the window around the event; at most 15 each, since the frame buffer holds 20 s |
+| `bitrate_kbps` (2000), `jpeg_quality` (85) | video quality |
+| `retention_days` (7), `max_gb` (5) | how long and how much is kept on the Thor |
+| `export.type` | `s3`, `directory` or `http` |
+| `export.auto_severities` (`[]`) with `export.enabled` | export these severities as soon as the clip is made, e.g. `["HIGH"]` |
+| `export.prefix` (`rapidalert/`) | folder inside the destination |
+| `export.bucket`, `region`, `endpoint_url` | S3; `endpoint_url` only for S3-compatible stores. The key pair is `CLIPS_S3_ACCESS_KEY_ID` / `CLIPS_S3_SECRET_ACCESS_KEY` in `.env` |
+| `export.directory` | folder export |
+| `export.url`, `export.headers` | HTTP export: each file is `PUT` to `<url>/<prefix><file name>`. `CLIPS_HTTP_AUTHORIZATION` in `.env`, if set, is sent as the `Authorization` header |
+
+The module does not depend on the rest of RapidAlert (it needs only a frame buffer and a description of the event), so another product can use it unchanged.
+
+### WhatsApp alerts
+
+`backend/services/whatsapp_notifier.py` sends each `HIGH` alert as an approved message template: the picture as the header image, and the camera, time and observation as the three body values. One message per incident (follow-ups are not sent again) and at most one per camera in `cooldown_sec` (600 s). The dashboard's test-alert button does not send WhatsApp messages.
+
+Setup:
+1. In the Meta developer console, create an app with the WhatsApp product. Note the **phone number ID** and create a permanent **access token** (system user).
+2. Create and get approved a template named `high_alert` (language `en`) with an **image header** and a body such as `HIGH alert at {{1}} at {{2}}: {{3}}`.
+3. Run `python3 scripts/whatsapp_setup.py`. It asks for the phone number ID, the token (not shown as you paste it) and the recipient numbers (country code, digits only), saves them in [`.env`](#env-credentials) and sends a test message.
+4. Set `"enabled": true` in `config/whatsapp.json`. Both files are read at every alert, so no restart is needed.
+5. Test: `python3 scripts/whatsapp_test.py` sends Meta's `hello_world` template to every recipient; `python3 scripts/whatsapp_test.py --alert` sends a sample alert with a picture using your template.
+
+| Key | Meaning |
+| :--- | :--- |
+| `enabled` | master switch |
+| `.env`: `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN` | the sender and its credential from Meta |
+| `.env`: `WHATSAPP_RECIPIENTS` | numbers that receive the alerts, comma separated |
+| `severities` (`["HIGH"]`) | which alert severities are sent |
+| `template_name`, `template_language` | the approved alert template |
+| `template_header_image` (`true`) | the template has an image header |
+| `fallback_text_template` | optional template with the same body and no header, used when an alert has no picture; without it such an alert is not sent |
+| `cooldown_sec` (600) | minimum gap between two messages for one camera |
+| `api_version` (`v25.0`) | Graph API version in the request URL |
+
+Network errors and Meta server errors are retried after 5, 20 and 60 s. A refusal (expired token, unknown template, number not allowed) is logged once with Meta's reason. Log lines start with `[WhatsApp]`; the token is never printed and numbers are shown by their last four digits.
 
 ---
 
@@ -386,6 +452,21 @@ Optional keys read with defaults: `reporting_enabled`, `report_windows_hours`, `
 | `config/cameras.json` | the camera list (see [Cameras](#-cameras-and-the-scanner)) |
 | `config/prompts.json` | `master` and `followup` prompt templates, and `master_scene_context` (the site description) |
 | `config/scanner.json` | scanner ports, timeouts and RTSP path templates |
+| `config/whatsapp.json` | WhatsApp alert settings (no credentials) |
+| `config/clips.json` | video clip and export settings (no credentials) |
+| `.env` | credentials; see below |
+
+### `.env` (credentials)
+
+Credentials and phone numbers live in one file, `.env`, in the project folder. It is listed in `.gitignore` and is never committed; `.env.example` (in git) lists the names without values. `backend/core/env.py` reads it again whenever it changes, so an edit needs no restart. A variable set in the process environment wins over the file.
+
+| Name | Used for |
+| :--- | :--- |
+| `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_RECIPIENTS` | WhatsApp alerts |
+| `CLIPS_S3_ACCESS_KEY_ID`, `CLIPS_S3_SECRET_ACCESS_KEY` | video clip export to S3 |
+| `CLIPS_HTTP_AUTHORIZATION` | video clip export over HTTP (optional) |
+
+On a new machine: copy `.env.example` to `.env` and fill it in. The mail password and the camera logins are not in `.env` yet; they are still where they were (`config/system.json` defaults and `config/cameras.json`).
 
 > [!NOTE]
 > Site-specific wording (what kind of site this is, what is normal there) belongs in `prompts.json` and the camera contexts, which operators can edit. It is never hard-coded in the Python code.
