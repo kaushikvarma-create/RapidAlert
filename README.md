@@ -587,6 +587,57 @@ The dashboard is at `http://<thor address>:7000`, `http://clove.local:7000`, or 
 > [!NOTE]
 > Prefer restarting the service over rebooting the Thor remotely. A reboot once hung at a black screen and needed someone on site to power-cycle it.
 
+### Keeping the Thor up (heat, power, restarts, remote access)
+
+What is known about this board (established 26 Nov 2026):
+
+* It starts by itself whenever power is **applied** (auto power-on jumper on header J42, pins 5 and 6).
+* Once it has switched itself off with the adapter still live (for example the hardware cut-off at 114 °C), **nothing on the board switches it back on**. A clock-chip wake alarm was tested and did not work. Only re-applying power from outside does: a person, or a self-resetting smart plug. A UPS in front of the Thor and the network switch removes power dips as a cause.
+* On a cold start the GPU slicing step can be refused once ("In use by another client"). With no slices the display server crashes at every start, so there is no desktop, no AnyDesk (it starts from the desktop session) and no RapidAlert.
+
+One script installs everything that software can do about this. It needs sudo once and is safe to repeat:
+
+```bash
+sudo ./scripts/setup_always_on.sh
+```
+
+```bash
+./scripts/setup_always_on.sh --status
+```
+
+| Part | What it does |
+| :--- | :--- |
+| Kernel crash | restart after 10 s instead of stopping forever |
+| Sleep | disabled outright |
+| GPU slicing (`scripts/create-thor-mig.sh`) | retries for up to a minute and reports failure instead of going on without slices |
+| Boot guard (`scripts/rapidalert-boot-guard.sh`) | 4 minutes after every start checks GPU slices, desktop session and AnyDesk; re-runs the slicing, restarts the login manager; restarts the machine as a last resort, at most 3 times in a row; then keeps watching AnyDesk |
+| Cool-down guard (`scripts/rapidalert-thermal-guard.sh`) | hottest sensor at 98 °C for 15 s: stops RapidAlert and the model containers. 10 minutes after the board is back at 75 °C or below: starts RapidAlert again. Restarts anyway after 45 minutes if at or below 85 °C. Stops and starts the application only |
+| Fan curve | full speed from 80 °C (factory: 100 °C) |
+| Login hook | `/etc/gdm3/PostSession/Default` no longer runs `killall -9` on the user's processes when a desktop session ends |
+| Black box service | records heat and power while RapidAlert is stopped or restarting |
+
+Nothing here powers the machine off. The only parts that act on their own are the boot guard (a restart, never a power-off) and the cool-down guard (the application only).
+
+**Originals.** The script copies every file it replaces to `/var/backups/rapidalert-always-on/` before changing it, and `sudo ./scripts/setup_always_on.sh --undo` puts them back. A full copy of the system files, settings and code from before the first run, with a `RESTORE.txt`, is in `/home/clove/RapidAlert-backups/`.
+
+**Black box.** `data/blackbox/*.jsonl` holds one line every 2 seconds, forced to disk at once: every temperature, fan speed, supply voltage (including the lowest value read every 0.1 s, to catch short dips), current, power, load. After a stop, the last lines show whether heat was climbing or the supply sagging:
+
+```bash
+python3 scripts/blackbox_show.py --last 10
+```
+
+**Machine status mails** go only to `diagnostic_email_recipients` in `config/system.json`, not to the report or fault lists:
+
+| Mail | When |
+| :--- | :--- |
+| Boot report | once per start of the machine: when it started, how the previous run ended, how long it was off, heat and power before the stop, and whether slices, desktop, AnyDesk, internet, containers, cameras and the guards are up |
+| AnyDesk not reachable / reachable again | 5 minutes not online, and on recovery |
+| Running hot | hottest sensor at 95 °C for a minute |
+| Supply voltage low | input more than 10% under its usual value for 10 s |
+| Stopped to cool down / restarted / still hot | from the cool-down guard |
+
+Logs: `/var/log/rapidalert-boot-guard.log`, `/var/log/rapidalert-thermal-guard.log`, `/var/log/nvidia-thor-mig.log`.
+
 ### Recreating a model container
 Needed after changing a launch setting (context length, image limit, KV cache). Do one at a time so the other keeps serving:
 ```bash

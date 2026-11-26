@@ -98,6 +98,8 @@ from backend.services.watchdog import SystemWatchdog
 from backend.services.watchdog_emailer import WatchdogEmailer
 from backend.services.whatsapp_notifier import whatsapp_notifier
 from backend.services.clip_service import clip_service
+from backend.services.blackbox import blackbox
+from backend.services.diagnostics import Diagnostics
 from backend.services.container_manager import container_manager
 from backend.services.mediamtx_service import mediamtx_service, get_safe_cam_slug
 from backend.services.network_service import NetworkService
@@ -178,6 +180,22 @@ scheduler = DeadlineScheduler(
 scheduler.incident_frames_max_sets = getattr(sys_cfg, "incident_frames_max_sets", 100000)
 scheduler.incident_frames_max_gb = getattr(sys_cfg, "incident_frames_max_gb", 11.5)
 alert_engine.set_broadcaster(ws_manager.broadcast)
+
+
+def _diag_cameras_online() -> str:
+    cams = [c["name"] for c in camera_manager.get_config() if c.get("enabled", True) and c.get("name")]
+    live = [c for c in cams if (lambda age: age is not None and age < 30)(frame_store.get_frame_age(c))]
+    dead = [c for c in cams if c not in live]
+    return f"{'OK' if not dead else 'PROBLEM'}: {len(live)} of {len(cams)} sending video" + (f" (none from: {', '.join(dead[:8])})" if dead else "")
+
+
+def _diag_shards_healthy() -> str:
+    shards = getattr(vlm_pool, "_shards", [])
+    good = sum(1 for s in shards if getattr(s, "healthy", False))
+    return f"{'OK' if shards and good == len(shards) else 'PROBLEM'}: {good} of {len(shards)} healthy"
+
+
+diagnostics = Diagnostics(watchdog_emailer, cameras_online=_diag_cameras_online, shards_healthy=_diag_shards_healthy)
 alert_engine.set_notifier(whatsapp_notifier.notify)   # HIGH alerts to WhatsApp, if config/whatsapp.json enables it
 error_tracker.set_broadcaster(ws_manager.broadcast)
 error_tracker.set_watchdog_emailer(watchdog_emailer)
@@ -272,6 +290,8 @@ async def lifespan(app: FastAPI):
     # ── Startup ─────────────────────────────────────────────────
     t_start = time.monotonic()
     _install_crash_logging()
+    # Heat-and-power flight recorder: first thing, so even a start that dies early leaves readings.
+    blackbox.start()
     # Audit prior crash / unexpected power outage state
     watchdog_emailer.check_and_alert_prior_crash()
     camera_manager.sync()
@@ -280,6 +300,7 @@ async def lifespan(app: FastAPI):
     scene_trigger.start()
     watchdog.start()
     reporting_service.start()
+    diagnostics.start()          # machine status mails (boot report, AnyDesk, heat and supply)
     mediamtx_service.start(camera_manager.get_config())
     _bg_tasks.append(asyncio.create_task(prompt_manager.watch_loop()))
     _bg_tasks.append(asyncio.create_task(_config_sync_loop()))

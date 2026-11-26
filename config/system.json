@@ -92,5 +92,8 @@
   "watchdog_email_recipients": [
     "pandalavacarji@gmail.com",
     "reportsclove@gmail.com"
+  ],
+  "diagnostic_email_recipients": [
+    "pandalavacarji@gmail.com"
   ]
 }

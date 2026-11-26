@@ -40,35 +40,51 @@ nvidia-smi -pm 1 || true
 echo "Ensuring MIG mode is enabled on GPU 0..."
 nvidia-smi -i 0 -mig 1 || true
 
-# 3. Check existing MIG instances
-HAS_2G=$(nvidia-smi mig -lgi 2>/dev/null | grep -E "2g|Profile[[:space:]]*8[23]" | grep -c "MIG" || true)
-HAS_1G=$(nvidia-smi mig -lgi 2>/dev/null | grep -E "1g|Profile[[:space:]]*78|Profile[[:space:]]*8[01]" | grep -c "MIG" || true)
+# 3. Create the slices, and do not stop until they exist.
+#    On the cold start of 2026-11-26 every create call answered "In use by another client" and
+#    the script went on as if nothing had happened: no slices, MIG mode on. In that state the X
+#    server crashes at start (so no desktop and no AnyDesk) and RapidAlert cannot run; only a
+#    second start fixed it. The refusal lasts a fraction of a second (the kernel was bringing up
+#    the display console at that moment), so the creation is simply tried again.
+count_slices() {
+    HAS_2G=$(nvidia-smi mig -lgi 2>/dev/null | grep -E "2g|Profile[[:space:]]*8[23]" | grep -c "MIG" || true)
+    HAS_1G=$(nvidia-smi mig -lgi 2>/dev/null | grep -E "1g|Profile[[:space:]]*78|Profile[[:space:]]*8[01]" | grep -c "MIG" || true)
+}
 
+count_slices
 if [ "$HAS_2G" -ge 1 ] && [ "$HAS_1G" -ge 1 ]; then
     echo "✅ MIG instances already exist (2g and 1g found). Ensuring compute instances are active..."
     nvidia-smi mig -i 0 -gi 1 -cci 2>/dev/null || true
     nvidia-smi mig -i 0 -gi 2 -cci 2>/dev/null || true
 else
-    if [ "$HAS_2G" -eq 0 ] && [ "$HAS_1G" -eq 0 ]; then
-        echo "Creating batch Thor slices: Profile 83 (2g.0gb+gfx) + Profile 78 (1g.0gb+me)..."
-        if ! nvidia-smi mig -i 0 -cgi 83,78 -C 2>/dev/null; then
-            nvidia-smi mig -i 0 -cgi 83,80 -C 2>/dev/null || true
+    for attempt in $(seq 1 30); do
+        if [ "$HAS_2G" -eq 0 ] && [ "$HAS_1G" -eq 0 ]; then
+            echo "Creating batch Thor slices: Profile 83 (2g.0gb+gfx) + Profile 78 (1g.0gb+me)..."
+            if ! nvidia-smi mig -i 0 -cgi 83,78 -C 2>/dev/null; then
+                nvidia-smi mig -i 0 -cgi 83,80 -C 2>/dev/null || true
+            fi
         fi
-    fi
 
-    # Check again if 2g is still missing
-    HAS_2G=$(nvidia-smi mig -lgi 2>/dev/null | grep -E "2g|Profile[[:space:]]*8[23]" | grep -c "MIG" || true)
-    if [ "$HAS_2G" -eq 0 ]; then
-        echo "Creating 2g slice (Profile 83 / 82)..."
-        nvidia-smi mig -i 0 -cgi 83 -C 2>/dev/null || nvidia-smi mig -i 0 -cgi 82 -C 2>/dev/null || true
-    fi
+        count_slices
+        if [ "$HAS_2G" -eq 0 ]; then
+            echo "Creating 2g slice (Profile 83 / 82)..."
+            nvidia-smi mig -i 0 -cgi 83 -C 2>/dev/null || nvidia-smi mig -i 0 -cgi 82 -C 2>/dev/null || true
+        fi
 
-    # Check again if 1g is still missing
-    HAS_1G=$(nvidia-smi mig -lgi 2>/dev/null | grep -E "1g|Profile[[:space:]]*78|Profile[[:space:]]*8[01]" | grep -c "MIG" || true)
-    if [ "$HAS_1G" -eq 0 ]; then
-        echo "Creating 1g slice (Profile 78 / 80)..."
-        nvidia-smi mig -i 0 -cgi 78 -C 2>/dev/null || nvidia-smi mig -i 0 -cgi 80 -C 2>/dev/null || true
-    fi
+        count_slices
+        if [ "$HAS_1G" -eq 0 ]; then
+            echo "Creating 1g slice (Profile 78 / 80)..."
+            nvidia-smi mig -i 0 -cgi 78 -C 2>/dev/null || nvidia-smi mig -i 0 -cgi 80 -C 2>/dev/null || true
+        fi
+
+        count_slices
+        if [ "$HAS_2G" -ge 1 ] && [ "$HAS_1G" -ge 1 ]; then
+            [ "$attempt" -gt 1 ] && echo "✅ Slices created on attempt ${attempt}."
+            break
+        fi
+        echo "⚠️ Slices not complete after attempt ${attempt} (2g=${HAS_2G}, 1g=${HAS_1G}); the GPU was in use. Trying again in 2s..."
+        sleep 2
+    done
 fi
 
 # 4. Set container permissions on capability devices
@@ -117,5 +133,14 @@ PYEOF
 fi
 
 echo "=== Current GPU & MIG Configuration ==="
-nvidia-smi -L
+nvidia-smi -L || true
+
+# Say so, and fail, if the slices are not there: a "Complete" line over a GPU without slices
+# hid this failure once. The service retries, and rapidalert-boot-guard repairs or restarts.
+count_slices
+if [ "$HAS_2G" -lt 1 ] || [ "$HAS_1G" -lt 1 ]; then
+    echo "❌ ERROR: GPU slices are missing after all attempts (2g=${HAS_2G}, 1g=${HAS_1G})."
+    echo "=== Initialization FAILED at $(date) ==="
+    exit 1
+fi
 echo "=== Initialization Complete at $(date) ==="

@@ -96,6 +96,7 @@ class WatchdogEmailer:
                     prior_state = json.load(f)
         except Exception as exc:
             print(f"[WatchdogEmailer] ⚠️ Could not read the previous run state: {exc}")
+        self.prior_state_snapshot = dict(prior_state)     # for the boot report (diagnostics.py)
         try:
             now_ts = time.time()
             self.state_file.parent.mkdir(parents=True, exist_ok=True)
@@ -116,6 +117,21 @@ class WatchdogEmailer:
                          name="watchdog-startup-audit").start()
 
     CLOCK_SYNC_MAX_WAIT_SEC = 600.0    # how long the startup mail waits for the clock to be set
+
+    @staticmethod
+    def _blackbox_details(host_rebooted: bool) -> dict:
+        """
+        The heat and power readings from just before the machine stopped (see blackbox.py), for
+        the outage mail: they are what tells an overheat from a supply problem from neither.
+        """
+        if not host_rebooted:
+            return {}
+        try:
+            from backend.services.blackbox import blackbox
+            text = blackbox.describe_previous_run_end()
+        except Exception as e:
+            text = f"could not be read ({type(e).__name__})"
+        return {"Heat and power before the stop": text or "no readings on record (the recorder was not running yet)"}
 
     def _startup_audit(self, prior_state: dict) -> None:
         clock_ok = self._clock_synced()
@@ -198,6 +214,7 @@ class WatchdogEmailer:
                         "Previous Process PID": prior_state.get("pid", "Unknown"),
                         "Current Process PID": os.getpid(),
                         "Watchdog Process Sanitation": sanitation_str,
+                        **self._blackbox_details(host_rebooted),
                     },
                     severity=severity,
                     remediation=remed,
@@ -327,6 +344,10 @@ class WatchdogEmailer:
             pass
         return {}
 
+    def get_diagnostic_recipients(self) -> list[str]:
+        """Who gets the machine's status and diagnostic mails (boot report, AnyDesk, heat and power)."""
+        return list(self._get_sys_config().get("diagnostic_email_recipients", ["pandalavacarji@gmail.com"]))
+
     def _get_recipients(self) -> list[str]:
         cfg = self._get_sys_config()
         return cfg.get(
@@ -402,6 +423,7 @@ class WatchdogEmailer:
         stack_trace: Optional[str] = None,
         remediation: Optional[str] = None,
         cooldown_sec: float = 600.0,  # 10 minute deduplication per event key
+        recipients: Optional[list] = None,   # None = the usual fault-mail recipients
     ) -> bool:
         """
         Dispatches an immediate high-priority alert email for severe system events.
@@ -440,7 +462,7 @@ class WatchdogEmailer:
         # Dispatch in background thread
         threading.Thread(
             target=self._send_critical_alert_sync,
-            args=(event_type, title, message, details, severity, stack_trace, remediation),
+            args=(event_type, title, message, details, severity, stack_trace, remediation, recipients),
             daemon=True,
             name=f"watchdog-alert-{event_type}"
         ).start()
@@ -699,8 +721,9 @@ class WatchdogEmailer:
         severity: str,
         stack_trace: Optional[str],
         remediation: Optional[str],
+        recipients: Optional[list] = None,
     ) -> None:
-        recipients = self._get_recipients()
+        recipients = recipients or self._get_recipients()
         if not recipients:
             return
 
@@ -803,6 +826,8 @@ class WatchdogEmailer:
 </html>"""
 
         msg = EmailMessage()
+        if event_type.startswith("DIAG_"):               # machine status mails (diagnostics.py)
+            subject_prefix = "🩺 [THOR STATUS]" if is_restart else "🚨 [THOR STATUS]"
         msg["Subject"] = f"{subject_prefix} {title} — {ts_str}"
         msg["From"] = sender_email
         msg["To"] = ", ".join(recipients)
