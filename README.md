@@ -259,6 +259,7 @@ Settings are in `config/service_request.json` (off by default).
 | `enabled` | master switch |
 | `url` | the `PostServiceRequest` endpoint |
 | `media_upload_url` | the media-upload endpoint |
+| `media_bucket`, `media_bucket_region` | S3 bucket for the pictures and clips. With a key pair in `.env` the files go straight into it, under the same names and links as the media-upload endpoint uses; without one, `media_upload_url` is used. Set the key pair with `python3 scripts/service_request_setup.py --bucket-key`, which stores a one-pixel test picture first |
 | `login_url` | the login endpoint; empty if the system needs no login. `{"username", "pass", "EntCode"}` is posted there, and the `token` of the answer goes with every upload and request as `Authorization: Bearer`. A token that is no longer accepted (HTTP 401) is renewed once |
 | `login_enterprise_code` | `EntCode` of the login, if it is not `enterprise_code` |
 | `enterprise_code`, `property_id`, `device_type` | fixed values of the request and of each upload |
@@ -507,7 +508,7 @@ Credentials and phone numbers live in one file, `.env`, in the project folder. I
 | :--- | :--- |
 | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_RECIPIENTS` | WhatsApp alerts |
 | `MAIL_SENDER_PASSWORD` | Google app password of the account that sends the mails. Set it with `python3 scripts/mail_setup.py`, which tries the sign-in first and sends no mail; `--check` tries the saved one |
-| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | video clip export to S3 |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | video clip export to S3, and the pictures and clips of service requests (`media_bucket`) |
 | `SERVICE_REQUEST_AUTHORIZATION` | sent as the `Authorization` header to the service-request and media-upload endpoints (optional; not used when `login_url` is set) |
 | `SERVICE_REQUEST_LOGIN_USERNAME`, `SERVICE_REQUEST_LOGIN_PASSWORD` | login of the service-request system, already encrypted. Set them with `python3 scripts/service_request_setup.py`, which asks for the plain ones, does not store them, and tries the login |
 | `SERVICE_REQUEST_LOGIN_KEY` | the fixed key the system's login page encrypts with; used only by that script |

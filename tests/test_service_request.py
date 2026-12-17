@@ -423,3 +423,30 @@ def test_an_alert_being_sent_is_not_sent_a_second_time(tmp_path):
     n._keep(alert(id="A", ts=4e9), None, n.load_config())
     n._sending.add("A")
     assert asyncio.run(n.resend_pending()) == 0 and n.posts == [] and kept(n) == ["A"]
+
+
+# ── Straight into the bucket ─────────────────────────────────────────
+
+def test_files_go_into_the_bucket_under_the_same_names_when_there_is_a_key_pair(tmp_path, monkeypatch):
+    import boto3
+    import re as regex
+    stored, clients = [], []
+
+    class Client:
+        def put_object(self, **kw):
+            stored.append(kw)
+
+    monkeypatch.setattr(boto3, "client", lambda *a, **kw: clients.append(kw) or Client())
+    env = {"S3_ACCESS_KEY_ID": "id", "S3_SECRET_ACCESS_KEY": "key"}
+    n = ServiceRequestNotifier(tmp_path / "x.json", tmp_path / "l.jsonl", env_get=lambda name, default="": env.get(name, default))
+    cfg = dict(n.load_config(), media_bucket="clv-vision-ai", enterprise_code="ALEKHYA", property_id="PM248")
+    reply = n._upload(cfg, {"kind": "image", "filename": "C.jpeg", "content_type": "image/jpeg", "b64": JPEG})
+    assert regex.fullmatch(r"https://clv-vision-ai\.s3\.us-east-1\.amazonaws\.com/ALEKHYA%2FPM248%2Fimage%2F\d{13}_C\.jpeg", reply["url"])
+    assert stored[0]["Key"] == reply["key"] and stored[0]["Bucket"] == "clv-vision-ai" and stored[0]["ContentType"] == "image/jpeg"
+    assert stored[0]["Body"].startswith(b"\xff\xd8") and clients[0]["aws_access_key_id"] == "id"
+
+
+def test_without_a_key_pair_the_upload_endpoint_is_used(tmp_path):
+    n = ServiceRequestNotifier(tmp_path / "x.json", tmp_path / "l.jsonl", env_get=lambda name, default="": default)
+    cfg = dict(n.load_config(), media_bucket="clv-vision-ai")
+    assert n.bucket_keys(cfg) is None and "media_upload_url" in n.upload_problem(cfg)

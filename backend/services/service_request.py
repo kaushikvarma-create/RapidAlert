@@ -7,6 +7,8 @@ For each alert of the configured severities (HIGH by default) this:
      (multipart form: file, enterprise-code, property-id, media-type = image | video). The
      endpoint stores the file and answers {"url": ..., "key": ...}; the file lands at
          <enterprise_code>/<property_id>/<media-type>/<ms>_<file name>
+     With "media_bucket" set and an S3 key pair in .env the files go straight into that bucket
+     instead, under the same names,
   3. POSTs one multipart form field, "ServeReqData", holding this JSON:
          {"Title", "Description", "EnterpriseCode", "PropertyId", "Priority", "DeviceType",
           "Category", "BimIdentifier", "CDATE", "ImageUrl": [...], "videoUrl": [...]}
@@ -38,6 +40,7 @@ import os
 import re
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -52,6 +55,8 @@ DEFAULTS: Dict[str, Any] = {
     "enabled": False,
     "url": "",                         # the PostServiceRequest endpoint
     "media_upload_url": "",            # the media-upload endpoint
+    "media_bucket": "",                # S3 bucket to upload to directly; used when .env has a key pair
+    "media_bucket_region": "us-east-1",
     "login_url": "",                   # the login endpoint; empty = the system needs no login
     "login_enterprise_code": "",       # EntCode of the login, where it is not enterprise_code
     "enterprise_code": "",
@@ -128,8 +133,14 @@ class ServiceRequestNotifier:
                 return f"{key} is empty in config/service_request.json"
         return None
 
-    @staticmethod
-    def upload_problem(cfg: Dict[str, Any]) -> Optional[str]:
+    def bucket_keys(self, cfg: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+        """The S3 key pair, when files are to go straight into the bucket; else None."""
+        pair = (self._env("S3_ACCESS_KEY_ID"), self._env("S3_SECRET_ACCESS_KEY"))
+        return pair if cfg.get("media_bucket") and all(pair) else None
+
+    def upload_problem(self, cfg: Dict[str, Any]) -> Optional[str]:
+        if self.bucket_keys(cfg):
+            return None
         return None if str(cfg.get("media_upload_url") or "").strip() else "media_upload_url is empty in config/service_request.json"
 
     # ── Deciding what is sent ────────────────────────────────────────
@@ -413,6 +424,9 @@ class ServiceRequestNotifier:
             content = Path(item["path"]).read_bytes()
         else:
             content = base64.b64decode(str(item["b64"]).split(",", 1)[-1])
+        keys = self.bucket_keys(cfg)
+        if keys:
+            return self._upload_to_bucket(cfg, item, content, keys)
         fields = {"enterprise-code": cfg["enterprise_code"], "property-id": cfg["property_id"], "media-type": item["kind"]}
         error = "not attempted"
         for delay in self._delays(cfg):
@@ -440,6 +454,19 @@ class ServiceRequestNotifier:
                 return reply
             raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
         raise RuntimeError(error)
+
+    @staticmethod
+    def _upload_to_bucket(cfg: Dict[str, Any], item: Dict[str, Any], content: bytes, keys: Tuple[str, str]) -> Dict[str, Any]:
+        """One file straight into the bucket, named and linked the way the media-upload endpoint does it."""
+        import boto3
+        from botocore.config import Config
+        bucket, region = cfg["media_bucket"], cfg["media_bucket_region"]
+        key = f"{cfg['enterprise_code']}/{cfg['property_id']}/{item['kind']}/{int(time.time() * 1000)}_{item['filename']}"
+        client = boto3.client("s3", region_name=region, aws_access_key_id=keys[0], aws_secret_access_key=keys[1],
+                              config=Config(connect_timeout=15, read_timeout=60,
+                                            retries={"max_attempts": 4 if cfg.get("retry_now", True) else 1, "mode": "standard"}))
+        client.put_object(Bucket=bucket, Key=key, Body=content, ContentType=item["content_type"])
+        return {"url": f"https://{bucket}.s3.{region}.amazonaws.com/{urllib.parse.quote(key, safe='')}", "key": key}
 
     def _post(self, cfg: Dict[str, Any], payload: Dict[str, Any]) -> Tuple[bool, int, str]:
         """multipart/form-data with the single field ServeReqData. Network errors and 5xx are retried."""
