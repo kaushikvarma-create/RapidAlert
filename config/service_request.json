@@ -1,7 +1,7 @@
 {
   "enabled": true,
   "url": "https://devtest.indriyn.in/facillizencerestservice/PostServiceRequest",
-  "media_upload_url": "https://app1.indriyn.in/facillizencerestservice/vi-media-upload",
+  "media_upload_url": "",
   "media_bucket": "clv-vision-ai",
   "media_bucket_region": "us-east-1",
   "login_url": "https://devtest.indriyn.in/facillizencerestservice/loginUser",
