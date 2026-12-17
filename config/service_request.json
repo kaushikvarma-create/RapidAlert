@@ -1,7 +1,9 @@
 {
   "enabled": true,
-  "url": "https://app1.indriyn.in/facillizencerestservice/PostServiceRequest",
-  "media_upload_url": "https://app1.indriyn.in/facillizencerestservice/vi-media-upload",
+  "url": "https://devtest.indriyn.in/facillizencerestservice/PostServiceRequest",
+  "media_upload_url": "https://devtest.indriyn.in/facillizencerestservice/vi-media-upload",
+  "login_url": "https://devtest.indriyn.in/facillizencerestservice/loginUser",
+  "login_enterprise_code": "",
   "enterprise_code": "ALEKHYA",
   "property_id": "PM248",
   "device_type": "camera",
@@ -13,10 +15,16 @@
     "MEDIUM": "Medium",
     "LOW": "Low"
   },
-  "category": "",
+  "category": "Surveillance",
   "camera_categories": {},
-  "bim_identifier": "",
+  "bim_identifier": "AKH_TD_B1_Z4_001_EL_DG Set_004",
   "camera_bim_identifiers": {},
+  "request_fields": {
+    "CurrentStatus": "NEW",
+    "AYN": "Y",
+    "RequestType": "",
+    "CUSER": "RapidAlert"
+  },
   "title": "{severity} alert at {camera}",
   "cooldown_sec": 600,
   "clip_wait_sec": 45

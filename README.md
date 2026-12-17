@@ -246,10 +246,10 @@ The module does not depend on the rest of RapidAlert (it needs only a frame buff
 `backend/services/service_request.py` raises a ticket in the facility-management system for each `HIGH` alert. It waits for the alert's video clip, uploads the alert picture and the clip through the system's media-upload endpoint, then posts the request:
 
 * **Media:** each file is sent to `media_upload_url` as `multipart/form-data` with `file`, `enterprise-code`, `property-id` and `media-type` (`image` or `video`). The endpoint stores it in its own bucket as `<enterprise_code>/<property_id>/<media-type>/<ms>_<camera>.jpeg|mp4` and answers with the file's URL, which goes into the request. No bucket keys are needed on the Thor.
-* **Request:** `POST <url>` as `multipart/form-data` with one field, `ServeReqData`, holding the JSON `{"Title", "Description", "EnterpriseCode", "PropertyId", "Priority", "DeviceType", "Category", "BimIdentifier", "ImageUrl": [...], "videoUrl": [...]}`.
+* **Request:** `POST <url>` as `multipart/form-data` with one field, `ServeReqData`, holding the JSON `{"Title", "Description", "EnterpriseCode", "PropertyId", "Priority", "DeviceType", "Category", "BimIdentifier", "CDATE", "ImageUrl": [...], "videoUrl": [...]}`, plus the fixed `request_fields`. `CDATE` is the time of the alert in milliseconds.
 * **How often:** one request per incident (follow-up checks do not raise another) and at most one per camera in `cooldown_sec` (600 s).
 * **If the upload fails**, the request is still sent, without the media links. If the clip is not ready within `clip_wait_sec` (45 s), it is sent with the picture only.
-* **Record:** every request and the system's answer is appended to `data/service_requests.jsonl`.
+* **Record:** every request and the system's answer is appended to `data/service_requests.jsonl`. A request that could not be raised (the system did not answer after all retries, or refused it) is also written to the error log as `ServiceRequestFailed`.
 
 Settings are in `config/service_request.json` (off by default).
 
@@ -258,10 +258,13 @@ Settings are in `config/service_request.json` (off by default).
 | `enabled` | master switch |
 | `url` | the `PostServiceRequest` endpoint |
 | `media_upload_url` | the media-upload endpoint |
+| `login_url` | the login endpoint; empty if the system needs no login. `{"username", "pass", "EntCode"}` is posted there, and the `token` of the answer goes with every upload and request as `Authorization: Bearer`. A token that is no longer accepted (HTTP 401) is renewed once |
+| `login_enterprise_code` | `EntCode` of the login, if it is not `enterprise_code` |
 | `enterprise_code`, `property_id`, `device_type` | fixed values of the request and of each upload |
 | `severities` (`["HIGH"]`), `priority_map` | which alerts raise a request, and the `Priority` word for each severity |
 | `category`, `camera_categories` | `Category`: the default, and per camera where it differs |
 | `bim_identifier`, `camera_bim_identifiers` | `BimIdentifier`: the default, and per camera |
+| `request_fields` | further fixed fields sent in every request, such as `CurrentStatus` and `AYN`. Without a date and these, the system stores the request but does not list it |
 | `title` | `Title` template; `{severity}`, `{camera}` and `{time}` are filled in |
 
 To see exactly what would be sent, without sending anything:
@@ -270,7 +273,7 @@ To see exactly what would be sent, without sending anything:
 python3 scripts/service_request_test.py
 ```
 
-`--upload-only` sends one plain placeholder picture to the upload endpoint and creates no request. `--send` uploads and posts for real, with a description that says it is a test.
+`--login-only` checks the login and creates nothing. `--upload-only` sends one plain placeholder picture to the upload endpoint and creates no request. `--send` uploads and posts for real, with a description that says it is a test.
 
 ### WhatsApp alerts
 
@@ -411,11 +414,16 @@ A hard cap also applies to stored frames: `incident_frames_max_sets` (100,000) a
 Errors are recorded with what failed, where, the camera, the effect on the system and the stack trace (`backend/core/error_tracker.py`). Each one goes to:
 
 * the dashboard's error list (`GET /api/errors`, the last 300 in memory),
-* `logs/errors.log`,
-* the `error_logs` table in `data/analyses.db`,
+* `logs/errors.log`: one readable line per error, rotated at 20 MB with five old files kept,
+* `logs/errors.jsonl`: the complete record as one JSON line, with the stack trace and a `ctx` block holding the state of the process and the machine at that moment (thread, task, uptime, temperatures, supply voltage, power, fan, alarm flags, memory, disk, network links, cameras sending video, queue, model containers, routine checks). Each line is forced to disk, so the errors just before a sudden stop survive. The dashboard's "clear" does not touch it. Rotated at 50 MB with three old files kept. Newest records: `GET /api/errors/journal` (admin),
+* the `error_logs` table in `data/analyses.db`; a record the database refuses is kept and written with the next one,
 * the system journal (`journalctl -u rapidalert`).
 
-`CRITICAL` and `FATAL` errors are also emailed. Three catch-alls make sure nothing fails silently: unhandled errors in an API request (component `API`; the dashboard shows the reason), in a background thread (`Thread`) and in the asyncio loop (`AsyncLoop`).
+`CRITICAL` and `FATAL` errors are also emailed. Catch-alls make sure nothing fails silently: unhandled errors in an API request (component `API`; the dashboard shows the reason), in a background thread (`Thread`), in the asyncio loop (`AsyncLoop`), on the main thread or where Python cannot raise them (`Process`). A crash below Python (a segmentation fault in a video or maths library) leaves no exception, so where every thread was is dumped to `logs/crash_tracebacks.log` and the next start logs it as an error.
+
+**Routine checks.** Every camera that sends video is checked at least once per `default_heartbeat_sec` (300 s), by a routine check or by a trigger. If no camera has been checked for three intervals, that is logged as an error and mailed to the diagnostic address ("RapidAlert has stopped checking the cameras", and again when checks resume). A single camera left behind while others are checked is logged once as a warning.
+
+**Tests.** Under pytest (or `RAPIDALERT_TESTING=1`) errors go to a temporary folder. Before this, each test run wrote made-up errors into `logs/errors.log` and emptied the `error_logs` table of the live database.
 
 Config files are written atomically (to a temporary file, then renamed), so a reader never sees a half-written file.
 
@@ -497,7 +505,9 @@ Credentials and phone numbers live in one file, `.env`, in the project folder. I
 | :--- | :--- |
 | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_RECIPIENTS` | WhatsApp alerts |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | video clip export to S3 |
-| `SERVICE_REQUEST_AUTHORIZATION` | sent as the `Authorization` header to the service-request and media-upload endpoints (optional) |
+| `SERVICE_REQUEST_AUTHORIZATION` | sent as the `Authorization` header to the service-request and media-upload endpoints (optional; not used when `login_url` is set) |
+| `SERVICE_REQUEST_LOGIN_USERNAME`, `SERVICE_REQUEST_LOGIN_PASSWORD` | login of the service-request system, already encrypted. Set them with `python3 scripts/service_request_setup.py`, which asks for the plain ones, does not store them, and tries the login |
+| `SERVICE_REQUEST_LOGIN_KEY` | the fixed key the system's login page encrypts with; used only by that script |
 | `CLIPS_HTTP_AUTHORIZATION` | video clip export over HTTP (optional) |
 
 On a new machine: copy `.env.example` to `.env` and fill it in. The mail password and the camera logins are not in `.env` yet; they are still where they were (`config/system.json` defaults and `config/cameras.json`).
@@ -605,12 +615,23 @@ sudo ./scripts/setup_always_on.sh
 ./scripts/setup_always_on.sh --status
 ```
 
+The AnyDesk keeper is part of that setup. It can also be installed, looked at and removed on its own, as the desktop user and without sudo:
+
+```bash
+./scripts/rapidalert-remote-keeper.sh --install
+```
+
+```bash
+./scripts/rapidalert-remote-keeper.sh --status
+```
+
 | Part | What it does |
 | :--- | :--- |
 | Kernel crash | restart after 10 s instead of stopping forever |
 | Sleep | disabled outright |
 | GPU slicing (`scripts/create-thor-mig.sh`) | retries for up to a minute and reports failure instead of going on without slices |
-| Boot guard (`scripts/rapidalert-boot-guard.sh`) | 4 minutes after every start checks GPU slices, desktop session and AnyDesk; re-runs the slicing, restarts the login manager; restarts the machine as a last resort, at most 3 times in a row; then keeps watching AnyDesk |
+| Boot guard (`scripts/rapidalert-boot-guard.sh`) | 4 minutes after every start checks GPU slices, desktop session and AnyDesk; re-runs the slicing, restarts the login manager; restarts the machine as a last resort, at most 3 times in a row; then keeps watching AnyDesk (10 minutes not reachable with the internet up: restarts the login manager, at most once an hour) |
+| AnyDesk keeper (`scripts/rapidalert-remote-keeper.sh`) | a service of the desktop user, no root. Every 20 s it reads whether AnyDesk holds a connection to a server outside the machine. Not reachable for 2 minutes while the internet is up (stuck, crashed or never started): stops AnyDesk's processes and starts AnyDesk again in the desktop session. Restarts AnyDesk only, at most once in 10 minutes. Without internet it does nothing |
 | Cool-down guard (`scripts/rapidalert-thermal-guard.sh`) | hottest sensor at 98 °C for 15 s: stops RapidAlert and the model containers. 10 minutes after the board is back at 75 °C or below: starts RapidAlert again. Restarts anyway after 45 minutes if at or below 85 °C. Stops and starts the application only |
 | Fan curve | full speed from 80 °C (factory: 100 °C) |
 | Login hook | `/etc/gdm3/PostSession/Default` no longer runs `killall -9` on the user's processes when a desktop session ends |
@@ -620,11 +641,43 @@ Nothing here powers the machine off. The only parts that act on their own are th
 
 **Originals.** The script copies every file it replaces to `/var/backups/rapidalert-always-on/` before changing it, and `sudo ./scripts/setup_always_on.sh --undo` puts them back. A full copy of the system files, settings and code from before the first run, with a `RESTORE.txt`, is in `/home/clove/RapidAlert-backups/`.
 
-**Black box.** `data/blackbox/*.jsonl` holds one line every 2 seconds, forced to disk at once: every temperature, fan speed, supply voltage (including the lowest value read every 0.1 s, to catch short dips), current, power, load. After a stop, the last lines show whether heat was climbing or the supply sagging:
+**Black box.** `data/blackbox/YYYYMMDD.jsonl` holds one line every 2 seconds, forced to disk at once. After a stop, the last lines show whether heat was climbing, the supply sagging, or RapidAlert had stopped answering first.
+
+| In every line (2 s) | Key |
+| :--- | :--- |
+| Every temperature sensor, and the hottest | `temp`, `hot` |
+| Fan drive and speed | `fan_pwm`, `fan_rpm` |
+| Supply voltage, current, power; lowest and highest voltage read every 0.1 s; the main rails | `pwr` |
+| Alarm flags raised by the power and temperature chips (under-voltage, over-current, over-temperature) | `alarms` |
+| Over-current events counted by the board | `oc` |
+| Whether the processor or graphics chip is being slowed down for heat; fan step | `cool` |
+| Processor use, time waiting on disk, core speeds and the speed cap | `cpu` |
+| Graphics clock | `gpu_mhz` |
+| Load, number of processes, free memory, swap in use, free disk | `load1`, `procs`, `mem_avail_gb`, `swap_used_gb`, `disk_free_gb` |
+| Each network link: up or down, speed, errors, drops, how often the link dropped | `net` |
+
+| Every 10 s, in the `sys` block | Key |
+| :--- | :--- |
+| Model containers: running or not | `containers` |
+| Graphics temperature and power, number of GPU slices | `gpu` |
+| Alive or not: backend, AnyDesk, desktop, Docker, fan service, both guards; backend memory and open files | `alive` |
+| RapidAlert's own report and how long it took to answer: cameras sending video, cameras not sending, queue, workers, model containers healthy, checks done, age of the newest and oldest check, overdue cameras, whether checks have stalled. `ok: 0` means it did not answer | `app` |
+| Router seen, internet reachable | `net` |
+| State of the cool-down guard and the boot guard | `cool_guard`, `boot_guard` |
+| AnyDesk keeper: AnyDesk's state, restarts it has done, and the file handles open in AnyDesk's own service (about 200 when healthy; it stops working at 16,384) | `remote_keeper` |
+| AnyDesk state (every 60 s): `online` when an AnyDesk process holds a connection to a server outside the machine, else `offline` or `not running` | `anydesk` |
+
+AnyDesk's state is read from the machine's connection table (`ss`), by the black box, the status mails and the boot guard alike. It is never asked with `anydesk --get-status`: every call of that command leaves four file handles open in AnyDesk's own service, which stops working at 16,384 of them. With three monitors asking four times a minute that took about 17 hours, and AnyDesk became unreachable on 27 and 28 November 2026 while the command still answered "online". Do not call it from anything that repeats.
+
+Kernel messages are copied as they arrive to `data/blackbox/kernel_YYYYMMDD.log` and forced to disk line by line, because the system log loses its last minutes in a sudden stop. Both kinds of file are kept 21 days (about 45 MB a day).
 
 ```bash
-python3 scripts/blackbox_show.py --last 10
+python3 scripts/blackbox_show.py --last 10     # last 10 minutes of the newest ended run, then its kernel messages
+python3 scripts/blackbox_show.py --now --slow  # every reading right now
+python3 scripts/blackbox_show.py --kernel 30   # kernel messages of the last 30 minutes
 ```
+
+Each printed reading ends with whatever was out of the ordinary at that moment (alarm, supply dip, slowed for heat, link down, RapidAlert not answering, container not running, no internet).
 
 **Machine status mails** go only to `diagnostic_email_recipients` in `config/system.json`, not to the report or fault lists:
 
@@ -634,6 +687,7 @@ python3 scripts/blackbox_show.py --last 10
 | AnyDesk not reachable / reachable again | 5 minutes not online, and on recovery |
 | Running hot | hottest sensor at 95 °C for a minute |
 | Supply voltage low | input more than 10% under its usual value for 10 s |
+| Stopped checking the cameras / checking again | cameras send video but none has been checked for three check intervals, and on recovery |
 | Stopped to cool down / restarted / still hot | from the cool-down guard |
 
 Logs: `/var/log/rapidalert-boot-guard.log`, `/var/log/rapidalert-thermal-guard.log`, `/var/log/nvidia-thor-mig.log`.

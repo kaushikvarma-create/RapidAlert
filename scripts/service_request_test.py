@@ -5,6 +5,9 @@ RapidAlert — service request test
   python3 scripts/service_request_test.py           shows what would be sent for a sample HIGH alert:
                                                     the files and the request body.
                                                     Nothing leaves this machine.
+  python3 scripts/service_request_test.py --login-only
+                                                    logs in with the values in .env and says
+                                                    whether a token came back. Nothing is created.
   python3 scripts/service_request_test.py --upload-only
                                                     uploads a plain placeholder picture to the
                                                     media-upload endpoint and shows the answer.
@@ -33,6 +36,7 @@ from backend.services.service_request import service_request  # noqa: E402
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--send", action="store_true")
+    ap.add_argument("--login-only", action="store_true")
     ap.add_argument("--upload-only", action="store_true")
     ap.add_argument("--camera")
     ap.add_argument("--image")
@@ -45,6 +49,18 @@ def main() -> int:
     if problem:
         print(f"Not set up: {problem}")
         return 2
+
+    if args.login_only:
+        if not cfg.get("login_url"):
+            print("login_url is empty in config/service_request.json: this system needs no login")
+            return 0
+        try:
+            service_request.login(cfg)
+            print(f"login accepted by {cfg['login_url']}: a token came back")
+            return 0
+        except Exception as e:
+            print(f"login failed: {type(e).__name__}: {e}")
+            return 1
 
     if args.upload_only:
         import io

@@ -9,11 +9,17 @@ For each alert of the configured severities (HIGH by default) this:
          <enterprise_code>/<property_id>/<media-type>/<ms>_<file name>
   3. POSTs one multipart form field, "ServeReqData", holding this JSON:
          {"Title", "Description", "EnterpriseCode", "PropertyId", "Priority", "DeviceType",
-          "Category", "BimIdentifier", "ImageUrl": [...], "videoUrl": [...]}
+          "Category", "BimIdentifier", "CDATE", "ImageUrl": [...], "videoUrl": [...]}
+     plus the fixed "request_fields" of the settings. CDATE is the time of the alert in ms.
 
 Every site value (endpoints, enterprise code, property, category, the BIM identifier of each
-camera) is in config/service_request.json; nothing about the site is in this code. If the
-endpoints want an Authorization header, it is SERVICE_REQUEST_AUTHORIZATION in .env.
+camera) is in config/service_request.json; nothing about the site is in this code.
+
+When "login_url" is set, the system wants a login: {"username", "pass", "EntCode"} is posted
+there, the "token" of the answer is sent with every upload and request (Authorization: Bearer),
+and a token that is no longer accepted (HTTP 401) is renewed once. The two login values are in
+.env, already encrypted, and are sent as written there (scripts/service_request_setup.py). Without "login_url", a fixed SERVICE_REQUEST_AUTHORIZATION from .env
+is sent as the Authorization header, if there is one.
 
 One request per incident (follow-up checks do not raise another) and at most one per camera
 in cooldown_sec. Nothing here can delay or break an alert: notify() only schedules a
@@ -27,11 +33,13 @@ import asyncio
 import base64
 import json
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from backend.core import env as env_file
+from backend.core.error_tracker import error_tracker
 from backend.core.config import CONFIG_DIR, DATA_DIR
 
 SERVICE_REQUEST_CONFIG_PATH = CONFIG_DIR / "service_request.json"
@@ -41,6 +49,8 @@ DEFAULTS: Dict[str, Any] = {
     "enabled": False,
     "url": "",                         # the PostServiceRequest endpoint
     "media_upload_url": "",            # the media-upload endpoint
+    "login_url": "",                   # the login endpoint; empty = the system needs no login
+    "login_enterprise_code": "",       # EntCode of the login, where it is not enterprise_code
     "enterprise_code": "",
     "property_id": "",
     "device_type": "camera",
@@ -50,6 +60,7 @@ DEFAULTS: Dict[str, Any] = {
     "camera_categories": {},           # camera name -> Category, where it differs
     "bim_identifier": "",              # default BimIdentifier
     "camera_bim_identifiers": {},      # camera name -> BimIdentifier
+    "request_fields": {},              # further fixed fields the system wants in every request
     "title": "{severity} alert at {camera}",
     "cooldown_sec": 600,
     "clip_wait_sec": 45,               # how long to wait for the video clip before sending without it
@@ -58,6 +69,14 @@ DEFAULTS: Dict[str, Any] = {
 RETRY_DELAYS = (5, 20, 60)
 HTTP_TIMEOUT_SEC = 30
 UPLOAD_TIMEOUT_SEC = 120
+
+
+class LoginError(RuntimeError):
+    """The login did not give a token. The text never holds the login values or the token."""
+
+    def __init__(self, text: str, retry: bool = False):
+        super().__init__(text)
+        self.retry = retry
 
 
 def _slug(text: Any) -> str:
@@ -73,6 +92,9 @@ class ServiceRequestNotifier:
         self._last_sent: Dict[str, float] = {}
         self._sent_incidents: Dict[str, float] = {}
         self._tasks: set = set()
+        self._token = ""
+        self._token_for: Optional[Tuple[str, ...]] = None      # the login the token belongs to
+        self._login_lock = threading.Lock()                    # requests run in worker threads
 
     # ── Settings ─────────────────────────────────────────────────────
 
@@ -148,9 +170,24 @@ class ServiceRequestNotifier:
             except Exception as e:
                 print(f"[ServiceRequest] ⚠️ No clip for {alert.get('cam')} ({type(e).__name__}); sending without video")
         try:
-            await asyncio.to_thread(self.submit, alert, cfg, clip_path)
+            result = await asyncio.to_thread(self.submit, alert, cfg, clip_path)
+            if not result.get("sent"):
+                self._log_failure(alert, f"HTTP {result.get('status')}: {str(result.get('response'))[:300]}")
         except Exception as e:
             print(f"[ServiceRequest] ❌ Request for {alert.get('cam')} failed: {type(e).__name__}: {e}")
+            self._log_failure(alert, f"{type(e).__name__}: {e}")
+
+    @staticmethod
+    def _log_failure(alert: dict, why: str) -> None:
+        """A ticket that was not raised goes to the error log, so it is seen without reading this service's own file."""
+        try:
+            error_tracker.capture_error(
+                f"Service request for the {alert.get('severity')} alert {alert.get('event_id')} was not raised: {why}",
+                component="ServiceRequest", function="submit", camera=alert.get("cam"),
+                effect="The facility-management system has no ticket for this alert. Mail and dashboard are not affected.",
+                error_type="ServiceRequestFailed")
+        except Exception:
+            pass
 
     # ── Building ─────────────────────────────────────────────────────
 
@@ -171,6 +208,7 @@ class ServiceRequestNotifier:
         observation = re.sub(r"\s+", " ", str(alert.get("observation") or "")).strip() or "No description"
         title = str(cfg["title"]).format(severity=severity, camera=cam, time=when[-8:])
         return {
+            **(cfg.get("request_fields") or {}),
             "Title": title[:150],
             "Description": f"{observation} (Camera {cam}, {when})",
             "EnterpriseCode": cfg["enterprise_code"],
@@ -179,6 +217,7 @@ class ServiceRequestNotifier:
             "DeviceType": cfg["device_type"],
             "Category": (cfg.get("camera_categories") or {}).get(cam) or cfg.get("category") or "",
             "BimIdentifier": (cfg.get("camera_bim_identifiers") or {}).get(cam) or cfg.get("bim_identifier") or "",
+            "CDATE": int(float(alert.get("ts") or time.time()) * 1000),
             "ImageUrl": image_urls,
             "videoUrl": video_urls,
         }
@@ -231,9 +270,49 @@ class ServiceRequestNotifier:
         self._record(alert, result)
         return result
 
-    def _headers(self) -> Dict[str, str]:
-        auth = self._env("SERVICE_REQUEST_AUTHORIZATION")
-        return {"Authorization": auth} if auth else {}
+    def login(self, cfg: Dict[str, Any], rejected: str = "") -> str:
+        """
+        The login token: the one already held, or a new one when there is none, the login
+        settings changed, or the held one is the token that was just rejected.
+        """
+        import requests
+        user = self._env("SERVICE_REQUEST_LOGIN_USERNAME")
+        password = self._env("SERVICE_REQUEST_LOGIN_PASSWORD")
+        if not (user and password):
+            raise LoginError("SERVICE_REQUEST_LOGIN_USERNAME and SERVICE_REQUEST_LOGIN_PASSWORD are not set in .env")
+        enterprise = cfg.get("login_enterprise_code") or cfg["enterprise_code"]
+        wanted = (cfg["login_url"], user, password, enterprise)
+        with self._login_lock:
+            if self._token and self._token_for == wanted and self._token != rejected:
+                return self._token
+            self._token = ""
+            resp = requests.post(cfg["login_url"], json={"username": user, "pass": password, "EntCode": enterprise},
+                                 timeout=HTTP_TIMEOUT_SEC)
+            try:
+                reply = resp.json()
+            except ValueError:
+                reply = None
+            reply = reply if isinstance(reply, dict) else {}
+            token = reply.get("token")
+            if resp.status_code >= 300 or not isinstance(token, str) or not token:
+                raise LoginError(f"login: HTTP {resp.status_code}, {str(reply.get('message') or 'no message')[:150]}"
+                                 f" (no token; fields in the answer: {', '.join(sorted(reply)) or 'none'})",
+                                 retry=resp.status_code in (429, 502, 503, 504))
+            self._token, self._token_for = token, wanted
+            return token
+
+    def _send(self, cfg: Dict[str, Any], url: str, **kwargs):
+        """requests.post with the credentials the system wants; a rejected login token is renewed once."""
+        import requests
+        if not cfg.get("login_url"):
+            auth = self._env("SERVICE_REQUEST_AUTHORIZATION")
+            return requests.post(url, headers={"Authorization": auth} if auth else {}, **kwargs)
+        token = self.login(cfg)
+        resp = requests.post(url, headers={"Authorization": f"Bearer {token}"}, **kwargs)
+        if resp.status_code == 401:
+            token = self.login(cfg, rejected=token)
+            resp = requests.post(url, headers={"Authorization": f"Bearer {token}"}, **kwargs)
+        return resp
 
     def _upload(self, cfg: Dict[str, Any], item: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -251,13 +330,18 @@ class ServiceRequestNotifier:
             if delay:
                 time.sleep(delay)
             try:
-                resp = requests.post(cfg["media_upload_url"], data=fields, headers=self._headers(), timeout=UPLOAD_TIMEOUT_SEC,
-                                     files={"file": (item["filename"], content, item["content_type"])})
+                resp = self._send(cfg, cfg["media_upload_url"], data=fields, timeout=UPLOAD_TIMEOUT_SEC,
+                                  files={"file": (item["filename"], content, item["content_type"])})
             except requests.RequestException as e:
                 error = f"network error ({type(e).__name__})"
                 continue
+            except LoginError as e:
+                if not e.retry:
+                    raise
+                error = str(e)
+                continue
             if resp.status_code >= 500 or resp.status_code == 429:
-                error = f"HTTP {resp.status_code}"
+                error = f"HTTP {resp.status_code}: {resp.text[:200]}"
                 continue
             try:
                 reply = resp.json()
@@ -271,18 +355,22 @@ class ServiceRequestNotifier:
     def _post(self, cfg: Dict[str, Any], payload: Dict[str, Any]) -> Tuple[bool, int, str]:
         """multipart/form-data with the single field ServeReqData. Network errors and 5xx are retried."""
         import requests
-        headers = self._headers()
         body = json.dumps(payload, ensure_ascii=False)
         status, text = 0, "not attempted"
         for delay in (0,) + RETRY_DELAYS:
             if delay:
                 time.sleep(delay)
             try:
-                resp = requests.post(cfg["url"], files={"ServeReqData": (None, body)}, headers=headers, timeout=HTTP_TIMEOUT_SEC)
+                resp = self._send(cfg, cfg["url"], files={"ServeReqData": (None, body)}, timeout=HTTP_TIMEOUT_SEC)
                 status, text = resp.status_code, resp.text[:1000]
             except requests.RequestException as e:
                 status, text = 0, f"network error ({type(e).__name__})"
                 continue
+            except LoginError as e:
+                status, text = 0, str(e)
+                if e.retry:
+                    continue
+                break
             if status < 500 and status != 429:
                 break
         return 200 <= status < 300, status, text

@@ -55,7 +55,7 @@ def test_request_body_and_uploads_match_the_given_format(tmp_path):
         "Title": "HIGH alert at C_BLOCK_GF",
         "Description": "Smoke is filling the corridor. (Camera C_BLOCK_GF, 2026-09-20 15:45:00)",
         "EnterpriseCode": "ALEKHYA", "PropertyId": "PM248", "Priority": "High", "DeviceType": "camera",
-        "Category": "Safety", "BimIdentifier": "AKH_C_GF_001",
+        "Category": "Safety", "BimIdentifier": "AKH_C_GF_001", "CDATE": 1789899300959,
         "ImageUrl": ["https://clv-vision-ai.s3.us-east-1.amazonaws.com/ALEKHYA%2FPM248%2Fimage%2F1789899300959_C_BLOCK_GF.jpeg"],
         "videoUrl": ["https://clv-vision-ai.s3.us-east-1.amazonaws.com/ALEKHYA%2FPM248%2Fvideo%2F1789899300959_C_BLOCK_GF.mp4"],
     }
@@ -95,6 +95,33 @@ def test_upload_failure_does_not_stop_the_request(tmp_path):
     n._upload = boom
     result = n.submit(alert(), n.load_config(), None)
     assert n.posts and n.posts[0]["ImageUrl"] == [] and "AccessDenied" in result["notes"][0]
+
+
+def test_a_request_that_was_not_raised_is_written_to_the_error_log(tmp_path, monkeypatch):
+    from backend.services import service_request as sr
+    logged = []
+    monkeypatch.setattr(sr.error_tracker, "capture_error", lambda message, **kw: logged.append((message, kw)))
+    n = make(tmp_path)
+    n._post = lambda cfg, payload: (False, 0, "network error (ConnectTimeout)")
+
+    async def run():
+        n.notify(alert())
+        await asyncio.gather(*list(n._tasks))
+
+    asyncio.run(run())
+    assert len(logged) == 1
+    message, kw = logged[0]
+    assert "ConnectTimeout" in message and kw["component"] == "ServiceRequest" and kw["camera"] == alert()["cam"]
+
+    logged.clear()
+    ok = make(tmp_path)                                # a request that went through logs nothing
+
+    async def run_ok():
+        ok.notify(alert())
+        await asyncio.gather(*list(ok._tasks))
+
+    asyncio.run(run_ok())
+    assert logged == []
 
 
 def test_only_high_once_per_incident_with_cooldown(tmp_path):
@@ -208,3 +235,116 @@ def test_post_is_multipart_with_one_field(tmp_path, monkeypatch):
     assert (ok, status, body) == (True, 200, "ok")
     assert list(seen["files"]) == ["ServeReqData"] and seen["files"]["ServeReqData"] == (None, '{"Title": "t"}')
     assert seen["headers"] == {"Authorization": "Bearer T"}
+
+
+# ── Login (login_url set) ────────────────────────────────────────────
+
+LOGIN = {"login_url": "https://fm.example/loginUser", "enterprise_code": "ALEKHYA",
+         "property_id": "PM248", "url": "https://fm.example/p", "media_upload_url": "https://fm.example/up"}
+CREDENTIALS = {"SERVICE_REQUEST_LOGIN_USERNAME": "enc-user", "SERVICE_REQUEST_LOGIN_PASSWORD": "enc-secret"}
+
+
+class Answer:
+    def __init__(self, status, body):
+        self.status_code, self.body, self.text = status, body, json.dumps(body)
+
+    def json(self):
+        return self.body
+
+
+def system_with_login(tmp_path, monkeypatch, valid, logins, env=CREDENTIALS):
+    """A system that accepts the tokens in `valid` and answers each login with the next of `logins`."""
+    import requests
+    from backend.services import service_request as sr
+    calls = []
+
+    def fake_post(url, headers=None, json=None, data=None, files=None, timeout=None):
+        calls.append((url.rsplit("/", 1)[-1], json if json is not None else headers))
+        if url == LOGIN["login_url"]:
+            return logins.pop(0)
+        if headers.get("Authorization", "").removeprefix("Bearer ") not in valid:
+            return Answer(401, {"success": False, "message": "Failed to authenticate token."})
+        return Answer(200, {"url": "https://bucket/x", "key": "k"})
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    monkeypatch.setattr(sr, "RETRY_DELAYS", (0, 0))
+    n = ServiceRequestNotifier(tmp_path / "x.json", tmp_path / "l.jsonl", env_get=lambda name, default="": env.get(name, default))
+    return n, calls
+
+
+def test_logs_in_once_and_sends_the_token_with_upload_and_request(tmp_path, monkeypatch):
+    n, calls = system_with_login(tmp_path, monkeypatch, {"T1"}, [Answer(200, {"status": "success", "token": "T1"})])
+    n._upload(LOGIN, {"kind": "image", "filename": "C.jpeg", "content_type": "image/jpeg", "b64": JPEG})
+    assert n._post(LOGIN, {"Title": "t"})[:2] == (True, 200)
+    assert calls == [("loginUser", {"username": "enc-user", "pass": "enc-secret", "EntCode": "ALEKHYA"}),
+                     ("up", {"Authorization": "Bearer T1"}), ("p", {"Authorization": "Bearer T1"})]
+
+
+def test_expired_token_is_renewed_once(tmp_path, monkeypatch):
+    valid = {"T1"}
+    n, calls = system_with_login(tmp_path, monkeypatch, valid, [Answer(200, {"token": "T1"}), Answer(200, {"token": "T2"}),
+                                                                Answer(200, {"token": "T3"})])
+    assert n._post(LOGIN, {})[0] is True
+    valid.clear()
+    valid.add("T2")
+    assert n._post(LOGIN, {})[0] is True
+    assert [c[0] for c in calls] == ["loginUser", "p", "p", "loginUser", "p"]
+    valid.clear()                                      # no token is accepted: one renewal, then it ends
+    calls.clear()
+    assert n._post(LOGIN, {})[:2] == (False, 401)
+    assert [c[0] for c in calls] == ["p", "loginUser", "p"]
+
+
+def test_refused_login_is_not_repeated_and_names_no_secret(tmp_path, monkeypatch):
+    n, calls = system_with_login(tmp_path, monkeypatch, set(), [Answer(401, {"status": "error", "message": "Invalid username or password"})])
+    ok, status, text = n._post(LOGIN, {})
+    assert (ok, status) == (False, 0) and "Invalid username or password" in text and "enc-" not in text
+    assert [c[0] for c in calls] == ["loginUser"]
+
+
+def test_login_is_retried_while_the_system_is_unavailable(tmp_path, monkeypatch):
+    n, calls = system_with_login(tmp_path, monkeypatch, {"T1"}, [Answer(503, {}), Answer(200, {"token": "T1"})])
+    assert n._post(LOGIN, {})[0] is True
+    assert [c[0] for c in calls] == ["loginUser", "loginUser", "p"]
+
+
+def test_login_answer_without_a_token_shows_the_field_names_only(tmp_path, monkeypatch):
+    n, _ = system_with_login(tmp_path, monkeypatch, set(), [Answer(200, {"accessKey": "SECRET-TOKEN", "status": "success"})])
+    ok, _, text = n._post(LOGIN, {})
+    assert ok is False and "accessKey" in text and "SECRET-TOKEN" not in text
+
+
+def test_missing_login_values_fail_without_contacting_the_system(tmp_path, monkeypatch):
+    n, calls = system_with_login(tmp_path, monkeypatch, set(), [], env={})
+    ok, _, text = n._post(LOGIN, {})
+    assert ok is False and "SERVICE_REQUEST_LOGIN_USERNAME" in text and calls == []
+
+
+def test_setup_encrypts_the_way_the_login_page_does():
+    import shutil
+    import subprocess
+    from scripts.service_request_setup import encrypt
+    if not shutil.which("openssl"):
+        pytest.skip("openssl is not installed")
+    out = encrypt("user@example", "a pass phrase")
+    assert out.startswith("U2FsdGVkX1") and out != encrypt("user@example", "a pass phrase")      # a new salt each time
+    plain = subprocess.run(["openssl", "enc", "-d", "-aes-256-cbc", "-md", "md5", "-base64", "-A", "-pass", "pass:a pass phrase"],
+                           input=out.encode(), capture_output=True, check=True).stdout
+    assert plain == b"user@example"
+
+
+def test_fixed_fields_go_into_every_request_and_cannot_replace_the_alert(tmp_path):
+    n = make(tmp_path, request_fields={"CurrentStatus": "NEW", "AYN": "Y", "Title": "x"})
+    payload = n.build_payload(alert(), n.load_config(), [], [])
+    assert payload["CurrentStatus"] == "NEW" and payload["AYN"] == "Y" and payload["Title"] == "HIGH alert at C_BLOCK_GF"
+
+
+def test_upload_failure_keeps_the_reason_the_system_gave(tmp_path, monkeypatch):
+    import requests
+    from backend.services import service_request as sr
+    monkeypatch.setattr(sr, "RETRY_DELAYS", (0,))
+    monkeypatch.setattr(requests, "post", lambda *a, **k: Answer(500, {"error": "S3 upload failed"}))
+    n = ServiceRequestNotifier(tmp_path / "x.json", tmp_path / "l.jsonl", env_get=lambda name, default="": default)
+    with pytest.raises(RuntimeError, match="S3 upload failed"):
+        n._upload({"media_upload_url": "u", "enterprise_code": "A", "property_id": "P"},
+                  {"kind": "image", "filename": "C.jpeg", "content_type": "image/jpeg", "b64": JPEG})
