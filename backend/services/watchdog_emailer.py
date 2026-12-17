@@ -18,6 +18,7 @@ from pathlib import Path
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any, List, Tuple
 
+from backend.core import env as env_file
 from backend.core.config import DATABASE_PATH, SYSTEM_CONFIG_PATH
 from backend.core.error_tracker import error_tracker
 
@@ -583,8 +584,9 @@ class WatchdogEmailer:
 
         cfg = self._get_sys_config()
         sender_email = cfg.get("report_sender_email", "reportsclove@gmail.com")
-        sender_password = cfg.get("report_sender_password", "wakl rpps mvql eznn")
+        sender_password = env_file.get("MAIL_SENDER_PASSWORD")
         if not sender_password:
+            print("[WatchdogEmailer] ❌ Mail not sent: MAIL_SENDER_PASSWORD is not set in .env")
             return
 
         ts_str = datetime.now().strftime("%d %b %Y %H:%M:%S IST")
@@ -734,8 +736,9 @@ class WatchdogEmailer:
 
         cfg = self._get_sys_config()
         sender_email = cfg.get("report_sender_email", "reportsclove@gmail.com")
-        sender_password = cfg.get("report_sender_password", "wakl rpps mvql eznn")
+        sender_password = env_file.get("MAIL_SENDER_PASSWORD")
         if not sender_password:
+            print("[WatchdogEmailer] ❌ Mail not sent: MAIL_SENDER_PASSWORD is not set in .env")
             return
 
         ts_str = datetime.now().strftime("%d %b %Y %H:%M:%S IST")
@@ -854,8 +857,9 @@ class WatchdogEmailer:
             return
         cfg = self._get_sys_config()
         sender_email = cfg.get("report_sender_email", "reportsclove@gmail.com")
-        sender_password = cfg.get("report_sender_password", "wakl rpps mvql eznn")
+        sender_password = env_file.get("MAIL_SENDER_PASSWORD")
         if not sender_password:
+            print("[WatchdogEmailer] ❌ Mail not sent: MAIL_SENDER_PASSWORD is not set in .env")
             return
 
         ts_str = datetime.now().strftime("%d %b %Y %H:%M:%S IST")
@@ -1032,8 +1036,9 @@ class WatchdogEmailer:
 
         cfg = self._get_sys_config()
         sender_email = cfg.get("report_sender_email", "reportsclove@gmail.com")
-        sender_password = cfg.get("report_sender_password", "wakl rpps mvql eznn")
+        sender_password = env_file.get("MAIL_SENDER_PASSWORD")
         if not sender_password:
+            print("[WatchdogEmailer] ❌ Mail not sent: MAIL_SENDER_PASSWORD is not set in .env")
             return
 
         date_str = summary["date_str"]

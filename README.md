@@ -368,7 +368,7 @@ Rules worth knowing:
 * The start-up email waits for the clock to be set from a time server (the Thor keeps no time without power), and tells a host reboot from a service restart by the kernel's boot id.
 * If `rapidalert_vllm_1` fails with "CUDA device busy or unavailable", its GPU slice is faulty: `sudo ./scripts/recreate_gpu_slice.sh` recreates it without a reboot (it restarts the backend).
 
-Emails go through Gmail SMTP using `report_sender_email` / `report_sender_password`, to `watchdog_email_recipients` (falling back to `report_email_recipients`).
+Emails go through Gmail SMTP using `report_sender_email` and the password in `.env` (`MAIL_SENDER_PASSWORD`), to `watchdog_email_recipients` (falling back to `report_email_recipients`).
 
 ---
 
@@ -486,7 +486,7 @@ All in `config/`. The dashboard's settings pages edit these files (admin login n
 }
 ```
 
-Optional keys read with defaults: `reporting_enabled`, `report_windows_hours`, `report_24h_slot_hours`, `report_sender_email`, `report_sender_password`, `report_email_recipients`, `watchdog_email_recipients`, `daily_digest_enabled`, `daily_digest_hour`, and the `report_*` branding keys.
+Optional keys read with defaults: `reporting_enabled`, `report_windows_hours`, `report_24h_slot_hours`, `report_sender_email`, `report_email_recipients`, `watchdog_email_recipients`, `daily_digest_enabled`, `daily_digest_hour`, and the `report_*` branding keys.
 
 ### Other files
 | File | Contents |
@@ -506,13 +506,14 @@ Credentials and phone numbers live in one file, `.env`, in the project folder. I
 | Name | Used for |
 | :--- | :--- |
 | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_RECIPIENTS` | WhatsApp alerts |
+| `MAIL_SENDER_PASSWORD` | Google app password of the account that sends the mails. Set it with `python3 scripts/mail_setup.py`, which tries the sign-in first and sends no mail; `--check` tries the saved one |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | video clip export to S3 |
 | `SERVICE_REQUEST_AUTHORIZATION` | sent as the `Authorization` header to the service-request and media-upload endpoints (optional; not used when `login_url` is set) |
 | `SERVICE_REQUEST_LOGIN_USERNAME`, `SERVICE_REQUEST_LOGIN_PASSWORD` | login of the service-request system, already encrypted. Set them with `python3 scripts/service_request_setup.py`, which asks for the plain ones, does not store them, and tries the login |
 | `SERVICE_REQUEST_LOGIN_KEY` | the fixed key the system's login page encrypts with; used only by that script |
 | `CLIPS_HTTP_AUTHORIZATION` | video clip export over HTTP (optional) |
 
-On a new machine: copy `.env.example` to `.env` and fill it in. The mail password and the camera logins are not in `.env` yet; they are still where they were (`config/system.json` defaults and `config/cameras.json`).
+On a new machine: copy `.env.example` to `.env` and fill it in. Without `MAIL_SENDER_PASSWORD` no mail is sent. The camera logins are not in `.env` yet; they are in `config/cameras.json`.
 
 > [!NOTE]
 > Site-specific wording (what kind of site this is, what is normal there) belongs in `prompts.json` and the camera contexts, which operators can edit. It is never hard-coded in the Python code.

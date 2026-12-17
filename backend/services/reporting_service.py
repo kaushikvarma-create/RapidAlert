@@ -26,6 +26,7 @@ from typing import Optional, Dict, Any, List, Tuple
 import weasyprint
 from jinja2 import Environment
 
+from backend.core import env as env_file
 from backend.core.config import DATABASE_PATH, SYSTEM_CONFIG_PATH, CAMERAS_CONFIG_PATH, DEFAULT_VLM_MODEL
 from backend.core.error_tracker import error_tracker
 from backend.core.shutdown_logger import log_system_event
@@ -1037,10 +1038,10 @@ class ReportingService:
 
         sys_config = self._get_sys_config()
         sender_email = sys_config.get("report_sender_email", "reportsclove@gmail.com")
-        sender_password = sys_config.get("report_sender_password", "wakl rpps mvql eznn")
+        sender_password = env_file.get("MAIL_SENDER_PASSWORD")
 
         if not sender_password:
-            return "FAILED", "Sender password not configured in system.json"
+            return "FAILED", "MAIL_SENDER_PASSWORD is not set in .env"
 
         try:
             stats = summary.get("stats", {})
