@@ -424,7 +424,9 @@ class ServiceRequestNotifier:
     def _upload(self, cfg: Dict[str, Any], item: Dict[str, Any]) -> Dict[str, Any]:
         """
         One file to the media-upload endpoint. Returns its answer, {"url": ..., "key": ...}.
-        Network errors and 5xx are retried; anything else without a "url" raises.
+        Network errors and a busy server are retried. HTTP 500 is the endpoint's own "could not
+        store it", which a second try does not change: it raises at once, like anything else
+        without a "url", so that the request is not held up.
         """
         import requests
         if item.get("path"):
@@ -450,7 +452,7 @@ class ServiceRequestNotifier:
                     raise
                 error = str(e)
                 continue
-            if resp.status_code >= 500 or resp.status_code == 429:
+            if resp.status_code in (429, 502, 503, 504):
                 error = f"HTTP {resp.status_code}: {resp.text[:200]}"
                 continue
             try:

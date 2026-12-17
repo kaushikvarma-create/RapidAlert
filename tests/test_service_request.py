@@ -473,3 +473,18 @@ def test_after_a_failed_upload_the_next_file_gets_one_try(tmp_path):
     n._upload = boom
     n.submit(alert(), n.load_config(), str(clip))
     assert tries == [("image", True), ("video", False)] and len(n.posts) == 1
+
+
+def test_upload_is_tried_again_when_the_server_is_busy_but_not_when_it_cannot_store(tmp_path, monkeypatch):
+    import requests
+    from backend.services import service_request as sr
+    monkeypatch.setattr(sr, "RETRY_DELAYS", (0, 0))
+    n = ServiceRequestNotifier(tmp_path / "x.json", tmp_path / "l.jsonl", env_get=lambda name, default="": default)
+    cfg = {"media_upload_url": "u", "enterprise_code": "A", "property_id": "P"}
+    item = {"kind": "image", "filename": "C.jpeg", "content_type": "image/jpeg", "b64": JPEG}
+    for status, calls_expected in ((500, 1), (503, 3)):
+        calls = []
+        monkeypatch.setattr(requests, "post", lambda *a, **k: calls.append(1) or Answer(status, {"error": "S3 upload failed"}))
+        with pytest.raises(RuntimeError, match=str(status)):
+            n._upload(cfg, item)
+        assert len(calls) == calls_expected
