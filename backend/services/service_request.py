@@ -17,10 +17,13 @@ For each alert of the configured severities (HIGH by default) this:
 Every site value (endpoints, enterprise code, property, category, the BIM identifier of each
 camera) is in config/service_request.json; nothing about the site is in this code.
 
+The media-upload endpoint may be on another server than the one that takes the requests.
+
 When "login_url" is set, the system wants a login: {"username", "pass", "EntCode"} is posted
 there, the "token" of the answer is sent with every upload and request (Authorization: Bearer),
 and a token that is no longer accepted (HTTP 401) is renewed once. The two login values are in
-.env, already encrypted, and are sent as written there (scripts/service_request_setup.py). Without "login_url", a fixed SERVICE_REQUEST_AUTHORIZATION from .env
+.env, already encrypted, and are sent as written there. The token goes only to the server it
+came from (scripts/service_request_setup.py). Without "login_url", a fixed SERVICE_REQUEST_AUTHORIZATION from .env
 is sent as the Authorization header, if there is one.
 
 One request per incident (follow-up checks do not raise another) and at most one per camera
@@ -78,7 +81,7 @@ DEFAULTS: Dict[str, Any] = {
 
 RETRY_DELAYS = (5, 20, 60)
 HTTP_TIMEOUT_SEC = 30
-UPLOAD_TIMEOUT_SEC = 120
+UPLOAD_TIMEOUT_SEC = (10, 120)         # to connect, to answer: a server that is away must not hold up the request
 REFUSED_FOR_GOOD = (400, 413, 422)     # the request itself is not accepted; sending it again cannot help
 
 
@@ -339,7 +342,8 @@ class ServiceRequestNotifier:
                 pass
             else:
                 try:
-                    reply = self._upload(cfg, item)
+                    # After one failed upload the next file gets one try only, so the request goes out soon.
+                    reply = self._upload(dict(cfg, retry_now=False) if notes else cfg, item)
                     entry.update(url=reply["url"], key=reply.get("key"))
                     uploaded[item["kind"]].append(reply["url"])
                 except Exception as e:
@@ -404,6 +408,9 @@ class ServiceRequestNotifier:
     def _send(self, cfg: Dict[str, Any], url: str, **kwargs):
         """requests.post with the credentials the system wants; a rejected login token is renewed once."""
         import requests
+        server = lambda address: urllib.parse.urlsplit(address).netloc
+        if cfg.get("login_url") and server(url) != server(cfg["login_url"]):
+            return requests.post(url, headers={}, **kwargs)             # another server: not its token
         if not cfg.get("login_url"):
             auth = self._env("SERVICE_REQUEST_AUTHORIZATION")
             return requests.post(url, headers={"Authorization": auth} if auth else {}, **kwargs)

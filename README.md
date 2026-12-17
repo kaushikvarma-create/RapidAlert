@@ -258,7 +258,7 @@ Settings are in `config/service_request.json` (off by default).
 | :--- | :--- |
 | `enabled` | master switch |
 | `url` | the `PostServiceRequest` endpoint |
-| `media_upload_url` | the media-upload endpoint |
+| `media_upload_url` | the media-upload endpoint; may be on another server than `url`, which then gets no login token |
 | `media_bucket`, `media_bucket_region` | S3 bucket for the pictures and clips. With a key pair in `.env` the files go straight into it, under the same names and links as the media-upload endpoint uses; without one, `media_upload_url` is used. Set the key pair with `python3 scripts/service_request_setup.py --bucket-key`, which stores a one-pixel test picture first |
 | `login_url` | the login endpoint; empty if the system needs no login. `{"username", "pass", "EntCode"}` is posted there, and the `token` of the answer goes with every upload and request as `Authorization: Bearer`. A token that is no longer accepted (HTTP 401) is renewed once |
 | `login_enterprise_code` | `EntCode` of the login, if it is not `enterprise_code` |

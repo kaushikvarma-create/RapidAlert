@@ -450,3 +450,26 @@ def test_without_a_key_pair_the_upload_endpoint_is_used(tmp_path):
     n = ServiceRequestNotifier(tmp_path / "x.json", tmp_path / "l.jsonl", env_get=lambda name, default="": default)
     cfg = dict(n.load_config(), media_bucket="clv-vision-ai")
     assert n.bucket_keys(cfg) is None and "media_upload_url" in n.upload_problem(cfg)
+
+
+def test_upload_on_another_server_gets_no_token_and_needs_no_login(tmp_path, monkeypatch):
+    n, calls = system_with_login(tmp_path, monkeypatch, {None, "", "T1"}, [Answer(200, {"token": "T1"})])
+    n._upload(dict(LOGIN, media_upload_url="https://old.example/up"),
+              {"kind": "image", "filename": "C.jpeg", "content_type": "image/jpeg", "b64": JPEG})
+    assert calls == [("up", {})]
+    assert n._post(LOGIN, {})[0] is True and calls[-1] == ("p", {"Authorization": "Bearer T1"})
+
+
+def test_after_a_failed_upload_the_next_file_gets_one_try(tmp_path):
+    n = make(tmp_path)
+    clip = tmp_path / "c.mp4"
+    clip.write_bytes(b"v")
+    tries = []
+
+    def boom(cfg, item):
+        tries.append((item["kind"], cfg.get("retry_now", True)))
+        raise RuntimeError("network error")
+
+    n._upload = boom
+    n.submit(alert(), n.load_config(), str(clip))
+    assert tries == [("image", True), ("video", False)] and len(n.posts) == 1
