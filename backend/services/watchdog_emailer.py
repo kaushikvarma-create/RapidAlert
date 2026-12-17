@@ -126,12 +126,17 @@ class WatchdogEmailer:
         """
         if not host_rebooted:
             return {}
+        kernel: list = []
         try:
             from backend.services.blackbox import blackbox
             text = blackbox.describe_previous_run_end()
+            kernel = (blackbox.previous_run_end() or {}).get("kernel") or []
         except Exception as e:
             text = f"could not be read ({type(e).__name__})"
-        return {"Heat and power before the stop": text or "no readings on record (the recorder was not running yet)"}
+        out = {"Heat and power before the stop": text or "no readings on record (the recorder was not running yet)"}
+        if kernel:
+            out["Kernel messages in the final 5 minutes"] = " | ".join(k[:200] for k in kernel[-12:])
+        return out
 
     def _startup_audit(self, prior_state: dict) -> None:
         clock_ok = self._clock_synced()

@@ -7,16 +7,33 @@ Eliminates silent error swallowing by systematically recording:
 - Full stack trace for root-cause diagnosis
 
 Provides in-memory caching, SQLite persistence, structured logging, and WebSocket dispatch.
+
+Where an error is kept, in the order it is written:
+  1. logs/errors.log     one readable line per error (rotated at 20 MB, five old files kept)
+  2. logs/errors.jsonl   the complete record as one JSON line: stack trace, and the "ctx"
+                         block with the state of the process and the machine at that moment
+                         (thread, task, uptime, heat, supply, memory, cameras, queue, ...).
+                         Forced to disk, so the errors just before a sudden stop survive.
+                         Never cleared by the dashboard. Rotated at 50 MB, three old files kept.
+  3. the error_logs table in the database (what the dashboard lists); a record the database
+     refuses is kept and written with the next one.
+
+Under a test run (pytest, or RAPIDALERT_TESTING=1) all three go to a temporary folder: tests
+used to write made-up errors into the real log and, through clear(), empty the real table.
 """
 from __future__ import annotations
 
 import collections
+import contextlib
 import dataclasses
 import datetime
+import json
 import logging
+import logging.handlers
 import os
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -24,6 +41,20 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from backend.core.config import DATABASE_PATH, LOGS_DIR
+
+UNDER_TEST = os.environ.get("RAPIDALERT_TESTING") == "1" or "pytest" in sys.modules
+if UNDER_TEST:
+    _TEST_DIR = Path(tempfile.mkdtemp(prefix="rapidalert-test-errors-"))
+    ERROR_LOGS_DIR, ERROR_DB_PATH = _TEST_DIR, _TEST_DIR / "errors.db"
+else:
+    ERROR_LOGS_DIR, ERROR_DB_PATH = LOGS_DIR, DATABASE_PATH
+
+ERRORS_LOG_MAX_BYTES = 20 * 1024 * 1024
+JOURNAL_MAX_BYTES = 50 * 1024 * 1024
+JOURNAL_KEEP = 3
+JOURNAL_FSYNC_MIN_GAP_SEC = 0.2      # in a storm of errors, force to disk at most this often
+CONTEXT_MAX_AGE_SEC = 2.0
+_PROCESS_STARTED = time.time()
 
 # Set up file and console logger for system errors
 logger = logging.getLogger("rapidalert.errors")
@@ -41,12 +72,13 @@ if not logger.handlers:
 
     # File handler in logs/
     try:
-        LOGS_DIR.mkdir(parents=True, exist_ok=True)
-        _fh = logging.FileHandler(LOGS_DIR / "errors.log", encoding="utf-8")
+        ERROR_LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        _fh = logging.handlers.RotatingFileHandler(
+            ERROR_LOGS_DIR / "errors.log", maxBytes=ERRORS_LOG_MAX_BYTES, backupCount=5, encoding="utf-8")
         _fh.setFormatter(_formatter)
         logger.addHandler(_fh)
-    except Exception:
-        pass
+    except Exception as _e:
+        print(f"[ErrorTracker] ⚠️ errors.log cannot be opened ({type(_e).__name__}: {_e}); errors go to the console and errors.jsonl only")
 
 
 @dataclasses.dataclass
@@ -75,14 +107,122 @@ class ErrorTracker:
     Ensures no exception is bypassed without visibility into its location and effect.
     """
 
-    def __init__(self, db_path: Path = DATABASE_PATH, maxlen: int = 300):
+    def __init__(self, db_path: Path = ERROR_DB_PATH, maxlen: int = 300, journal_path: Optional[Path] = None):
         self.db_path = db_path
+        self.journal_path = Path(journal_path) if journal_path else ERROR_LOGS_DIR / "errors.jsonl"
         self._records: collections.deque[ErrorRecord] = collections.deque(maxlen=maxlen)
         self._lock = threading.Lock()
         self._broadcast_fn: Optional[Callable] = None
         self._watchdog_emailer = None
         self._seq = 0
+        self._journal_lock = threading.Lock()
+        self._journal_last_sync = 0.0
+        self._journal_sync_pending = False
+        self._unsaved: collections.deque[ErrorRecord] = collections.deque(maxlen=500)   # refused by the database
+        self._db_failures = 0
+        self._context_fn: Optional[Callable[[], Dict[str, Any]]] = None
+        self._context_cache: Dict[str, Any] = {}
+        self._context_at = 0.0
         self._init_db()
+
+    def set_context_provider(self, fn: Callable[[], Dict[str, Any]]) -> None:
+        """A function returning the state of the machine and the application right now. Its
+        result is stored with every error (errors.jsonl), at most CONTEXT_MAX_AGE_SEC old."""
+        self._context_fn = fn
+
+    # ── errors.jsonl: the complete record, forced to disk ────────────
+
+    def _context(self) -> Dict[str, Any]:
+        ctx: Dict[str, Any] = {
+            "pid": os.getpid(),
+            "thread": threading.current_thread().name,
+            "process_up_s": int(time.time() - _PROCESS_STARTED),
+        }
+        try:
+            import asyncio
+            task = asyncio.current_task()
+            if task is not None:
+                ctx["task"] = task.get_name()
+        except Exception:
+            pass                                       # not inside the event loop
+        if self._context_fn:
+            now = time.monotonic()
+            if now - self._context_at > CONTEXT_MAX_AGE_SEC:
+                self._context_at = now                 # set first: a failing provider is not retried per error
+                try:
+                    self._context_cache = dict(self._context_fn() or {})
+                except Exception as e:
+                    self._context_cache = {"context_error": f"{type(e).__name__}: {e}"}
+            ctx.update(self._context_cache)
+        return ctx
+
+    def _journal(self, r: ErrorRecord) -> None:
+        try:
+            row = r.to_dict()
+            row["ctx"] = self._context()
+            if self._db_failures:
+                row["ctx"]["db_write_failures"] = self._db_failures
+            line = json.dumps(row, ensure_ascii=False, default=str) + "\n"
+            with self._journal_lock:
+                self._rotate_journal()
+                with open(self.journal_path, "a", encoding="utf-8") as f:
+                    f.write(line)
+                    f.flush()
+                    now = time.monotonic()
+                    if r.severity in ("CRITICAL", "FATAL") or now - self._journal_last_sync >= JOURNAL_FSYNC_MIN_GAP_SEC:
+                        os.fsync(f.fileno())
+                        self._journal_last_sync = now
+                    elif not self._journal_sync_pending:
+                        # Inside a burst: one delayed sync covers everything written meanwhile.
+                        self._journal_sync_pending = True
+                        timer = threading.Timer(JOURNAL_FSYNC_MIN_GAP_SEC, self._sync_journal)
+                        timer.daemon = True
+                        timer.start()
+        except Exception as e:
+            logger.error(f"[ErrorTracker] Failed to write errors.jsonl: {type(e).__name__}: {e}")
+
+    def _sync_journal(self) -> None:
+        try:
+            with self._journal_lock:
+                self._journal_sync_pending = False
+                fd = os.open(str(self.journal_path), os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                    self._journal_last_sync = time.monotonic()
+                finally:
+                    os.close(fd)
+        except Exception:
+            pass
+
+    def _rotate_journal(self) -> None:
+        """errors.jsonl -> .1 -> .2 -> .3 once it passes JOURNAL_MAX_BYTES (caller holds the lock)."""
+        try:
+            if not self.journal_path.exists() or self.journal_path.stat().st_size < JOURNAL_MAX_BYTES:
+                return
+            for i in range(JOURNAL_KEEP, 0, -1):
+                src = self.journal_path if i == 1 else self.journal_path.with_name(f"{self.journal_path.name}.{i - 1}")
+                if src.exists():
+                    src.replace(self.journal_path.with_name(f"{self.journal_path.name}.{i}"))
+        except OSError:
+            pass
+
+    def read_journal(self, limit: int = 100) -> List[Dict[str, Any]]:
+        """The newest `limit` complete records from errors.jsonl (survive restarts and clear())."""
+        try:
+            with open(self.journal_path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                f.seek(max(0, size - 4 * 1024 * 1024))
+                lines = f.read().decode("utf-8", "replace").splitlines()
+        except OSError:
+            return []
+        out = []
+        for line in lines[-limit:]:
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue                               # a line cut short, or the cut at the start of the read
+        return out
 
     def set_broadcaster(self, fn: Callable) -> None:
         """Inject WebSocket broadcast function."""
@@ -211,7 +351,8 @@ class ErrorTracker:
         else:
             logger.error(log_msg)
 
-        # 3. Persist to SQLite
+        # 3. Complete record to errors.jsonl (forced to disk), then to SQLite
+        self._journal(record)
         self._persist_record(record)
 
         # 4. Asynchronous WebSocket notification if broadcaster is present
@@ -312,6 +453,7 @@ class ErrorTracker:
         else:
             logger.error(log_msg)
 
+        self._journal(record)
         self._persist_record(record)
 
         if self._broadcast_fn:
@@ -350,34 +492,30 @@ class ErrorTracker:
         return record
 
     def _persist_record(self, r: ErrorRecord) -> None:
-        """Write error record to SQLite in a thread-safe manner."""
+        """Write the record to SQLite, together with any the database refused earlier."""
+        with self._lock:
+            batch = list(self._unsaved) + [r]
+            self._unsaved.clear()
         try:
-            with sqlite3.connect(str(self.db_path)) as conn:
-                conn.execute(
+            with contextlib.closing(sqlite3.connect(str(self.db_path), timeout=5)) as conn:
+                conn.executemany(
                     """
                     INSERT OR REPLACE INTO error_logs
                     (id, ts, timestamp, component, function, file, line, camera, error_type, message, effect, stack_trace, severity)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (
-                        r.id,
-                        r.ts,
-                        r.timestamp,
-                        r.component,
-                        r.function,
-                        r.file,
-                        r.line,
-                        r.camera,
-                        r.error_type,
-                        r.message,
-                        r.effect,
-                        r.stack_trace,
-                        r.severity,
-                    ),
+                    [(x.id, x.ts, x.timestamp, x.component, x.function, x.file, x.line, x.camera,
+                      x.error_type, x.message, x.effect, x.stack_trace, x.severity) for x in batch],
                 )
                 conn.commit()
         except Exception as e:
-            logger.error(f"[ErrorTracker] Failed to persist error to DB: {e}")
+            # Not lost: the record is already in errors.log and errors.jsonl, and stays queued here.
+            with self._lock:
+                self._unsaved.extend(batch)
+                self._db_failures += 1
+                waiting = len(self._unsaved)
+            logger.error(f"[ErrorTracker] Database refused the error record ({type(e).__name__}: {e}); "
+                         f"{waiting} waiting to be written with the next one")
 
     def get_recent(
         self,
@@ -437,9 +575,10 @@ class ErrorTracker:
             return len(self._records)
 
     def clear(self) -> None:
-        """Clear errors from memory and SQLite."""
+        """Clear errors from memory and SQLite (the dashboard's list). errors.log and errors.jsonl keep everything."""
         with self._lock:
             self._records.clear()
+            self._unsaved.clear()
         try:
             with sqlite3.connect(str(self.db_path)) as conn:
                 conn.execute("DELETE FROM error_logs")

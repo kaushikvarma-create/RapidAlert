@@ -68,7 +68,13 @@ THERMAL_UNIT=/etc/systemd/system/rapidalert-thermal-guard.service
 BLACKBOX_UNIT=/etc/systemd/system/rapidalert-blackbox.service
 GDM_HOOK=/etc/gdm3/PostSession/Default
 FAN_CONF=/etc/nvfancontrol.conf
+RUN_USER="$(stat -c %U "${REPO_DIR}")"                # the desktop user: owner of this checkout
 MODE="${1:-install}"
+
+as_desktop_user() {
+    # Run a command as the desktop user with access to that user's service manager.
+    runuser -u "${RUN_USER}" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "${RUN_USER}")" HOME="$(getent passwd "${RUN_USER}" | cut -d: -f6)" "$@"
+}
 
 status() {
     echo "== after kernel crash: kernel.panic=$(sysctl -n kernel.panic 2>/dev/null) (0 = stop forever, N = restart after N s)"
@@ -82,7 +88,9 @@ status() {
     echo "== cool-down guard:   $(systemctl is-active rapidalert-thermal-guard 2>/dev/null) / $(systemctl is-enabled rapidalert-thermal-guard 2>/dev/null)$([[ -r /run/rapidalert-thermal-guard.status ]] && echo " | $(cat /run/rapidalert-thermal-guard.status)")"
     echo "== black box service: $(systemctl is-active rapidalert-blackbox 2>/dev/null) / $(systemctl is-enabled rapidalert-blackbox 2>/dev/null) | last reading $(( $(date +%s) - $(stat -c %Y "$(ls -t ${REPO_DIR}/data/blackbox/*.jsonl 2>/dev/null | head -1)" 2>/dev/null || echo 0) )) s ago"
     echo "== old wake guard:    $(systemctl is-active rapidalert-wake-guard 2>/dev/null) (should be inactive: it did not work on this board)"
-    echo "== GPU slices now:    $(nvidia-smi -L 2>/dev/null | grep -c 'MIG ') of 2 | AnyDesk: $(timeout 10 anydesk --get-status 2>/dev/null | head -1)"
+    local keeper_status="/run/user/$(id -u "${RUN_USER}" 2>/dev/null)/rapidalert-remote-keeper.status"
+    echo "== AnyDesk keeper:    $([[ -r ${keeper_status} ]] && cat "${keeper_status}" || echo "NOT running (install: ${REPO_DIR}/scripts/rapidalert-remote-keeper.sh --install, as ${RUN_USER}, no sudo)")"
+    echo "== GPU slices now:    $(nvidia-smi -L 2>/dev/null | grep -c 'MIG ') of 2 | AnyDesk: $(ss -H -tnp state established 2>/dev/null | awk '/\("anydesk"/ && $4 !~ /^(127\.|\[::1\]|\[::ffff:127\.)/ {f=1} END {print (f ? "online" : "not online")}')"
 }
 
 if [[ "${MODE}" == "--status" ]]; then status; exit 0; fi
@@ -172,6 +180,11 @@ UNIT
     systemctl enable rapidalert-boot-guard.service >/dev/null 2>&1
     systemctl restart rapidalert-boot-guard.service
 
+    # AnyDesk keeper: a service of the desktop user that restarts AnyDesk alone when it cannot be
+    # reached. A failure here must not stop the rest of the setup.
+    as_desktop_user "${REPO_DIR}/scripts/rapidalert-remote-keeper.sh" --install >/dev/null 2>&1 ||
+        echo "⚠️  The AnyDesk keeper could not be installed now (no desktop session?). Later, as ${RUN_USER}: ${REPO_DIR}/scripts/rapidalert-remote-keeper.sh --install"
+
     # Cool-down guard: stops the application at 98 C, starts it again 10 minutes after 75 C.
     install -m 755 "${REPO_DIR}/scripts/rapidalert-thermal-guard.sh" ${THERMAL_BIN}
     cat > ${THERMAL_UNIT} <<UNIT
@@ -256,6 +269,7 @@ FANPY
 --undo)
     systemctl disable --now rapidalert-wake-guard.service 2>/dev/null || true
     systemctl disable --now rapidalert-boot-guard.service 2>/dev/null || true
+    as_desktop_user "${REPO_DIR}/scripts/rapidalert-remote-keeper.sh" --uninstall >/dev/null 2>&1 || true
     systemctl disable --now rapidalert-thermal-guard.service rapidalert-blackbox.service 2>/dev/null || true
     rm -f ${THERMAL_BIN} ${THERMAL_UNIT} ${BLACKBOX_UNIT}
     for f in ${GDM_HOOK} ${FAN_CONF}; do

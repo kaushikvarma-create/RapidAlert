@@ -13,6 +13,9 @@ address), not to the report or fault-mail lists. They are about the Thor itself,
   3. Heat warning (hottest sensor at or above HOT_WARN_C for a minute) and supply warning
      (input voltage more than SUPPLY_DROP_FRACTION below its usual value for 10 seconds).
      Both come before a shutdown, while the machine can still send mail.
+  4. Routine checks stopped: cameras are sending video but none has been checked for three
+     check intervals (15 minutes at the usual 5), and running again. A single camera that
+     falls behind while the others are checked is written to the error log, without a mail.
 
 Runs in its own thread; every check is read-only; nothing here raises.
 """
@@ -42,6 +45,8 @@ HOT_HOLD_SEC = 60
 SUPPLY_DROP_FRACTION = 0.10
 SUPPLY_HOLD_SEC = 10
 WARN_REPEAT_SEC = 3600
+CHECKS_POLL_SEC = 60
+CHECKS_CONFIRM_POLLS = 2            # overdue on this many polls in a row before it is reported
 
 
 def _run(cmd: List[str], timeout: float = 12.0) -> str:
@@ -60,8 +65,12 @@ def _read(path: Path, tail_lines: int = 0) -> str:
 
 
 def anydesk_status() -> str:
-    """'online', 'offline', or '' when it cannot be asked (not running / not installed)."""
-    return (_run(["anydesk", "--get-status"]).splitlines() or [""])[0].strip()
+    """'online', 'offline', 'not running', or '' when it could not be read.
+
+    Read from the connection table (blackbox.anydesk_state), not with `anydesk --get-status`:
+    that command leaks file handles in AnyDesk's service until it stops working.
+    """
+    return bb.anydesk_state()
 
 
 def gpu_slice_count() -> int:
@@ -90,11 +99,20 @@ def internet_ok() -> bool:
 class Diagnostics:
     def __init__(self, emailer, state_path: Path = STATE_PATH,
                  cameras_online: Optional[Callable[[], str]] = None,
-                 shards_healthy: Optional[Callable[[], str]] = None):
+                 shards_healthy: Optional[Callable[[], str]] = None,
+                 app_state: Optional[Callable[[], Dict[str, Any]]] = None,
+                 log_error: Optional[Callable[..., Any]] = None):
         self.emailer = emailer
         self.state_path = Path(state_path)
         self.cameras_online = cameras_online
         self.shards_healthy = shards_healthy
+        self.app_state = app_state              # main._app_state: cameras, queue, routine checks
+        self.log_error = log_error              # error_tracker.capture_error
+        self._overdue_polls: Dict[str, int] = {}     # camera -> polls in a row it has been overdue
+        self._overdue_logged: set = set()
+        self._stalled_polls = 0
+        self._stalled_since: Optional[float] = None
+        self._stalled_mailed = False
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._started = time.monotonic()
@@ -146,6 +164,7 @@ class Diagnostics:
                 self.check_boot_report()
                 self.check_anydesk()
                 self.check_heat_and_supply()
+                self.check_routine_checks()
             except Exception as e:
                 print(f"[Diagnostics] ⚠️ {type(e).__name__}: {e}")
             self._stop.wait(5.0)
@@ -270,7 +289,7 @@ class Diagnostics:
             net = internet_ok()
             self._mail("ANYDESK_DOWN", "AnyDesk on the Thor is NOT reachable",
                        "AnyDesk has not been online for 5 minutes. This mail could still be sent, so the machine and its internet are up.",
-                       {"AnyDesk says": status or "not answering (not running)",
+                       {"AnyDesk is": status or "unknown (the connection table could not be read)",
                         "Desktop session": "present" if desktop_session_ok() else "MISSING (AnyDesk starts from it)",
                         "GPU slices": f"{gpu_slice_count()} of 2",
                         "Internet": "up" if net else "DOWN",
@@ -316,3 +335,64 @@ class Diagnostics:
                            warning=True, remediation="Check the power adapter, its cable and the socket or extension board it is plugged into.")
         else:
             self._sag_since = None
+
+    # ── 4. routine checks ────────────────────────────────────────────
+
+    def check_routine_checks(self) -> None:
+        """Every camera that sends video must be checked at least once per check interval."""
+        now = time.monotonic()
+        if not self.app_state or now - self._started < 300 or now - self._last_warn.get("checks_poll", 0) < CHECKS_POLL_SEC:
+            return
+        self._last_warn["checks_poll"] = now
+        st = self.app_state()
+        overdue = set(st.get("overdue") or [])
+        interval = st.get("check_interval_s") or 0
+        facts = {"Cameras sending video": f"{st.get('cams_live')} of {st.get('cams')}",
+                 "Newest check of any camera": f"{st.get('last_check_age_s')} s ago",
+                 "Check interval": f"{interval:.0f} s",
+                 "Queue": f"{st.get('queue')} waiting, {st.get('in_flight')} in progress, {st.get('workers')} workers",
+                 "Model containers": f"{st.get('shards_ok')} of {st.get('shards')} healthy",
+                 "Checks done since the start": st.get("checked_total")}
+
+        # Everything stopped: nothing that sends video has been checked.
+        if st.get("checks_stalled"):
+            self._stalled_polls += 1
+            self._stalled_since = self._stalled_since or now
+            if self._stalled_polls >= CHECKS_CONFIRM_POLLS and not self._stalled_mailed:
+                self._stalled_mailed = True
+                if self.log_error:
+                    self.log_error(
+                        message=f"Routine checks have stopped: {st.get('cams_live')} cameras are sending video and none has been "
+                                f"checked for {st.get('last_check_age_s')} s (interval {interval:.0f} s)",
+                        component="Scheduler", severity="ERROR", error_type="ChecksStalled",
+                        effect="No camera is being analysed; nothing on site is being watched until checks resume")
+                self._mail("CHECKS_STOPPED", "RapidAlert has stopped checking the cameras",
+                           "Cameras are sending video, but no camera has been checked for three check intervals. "
+                           "Triggers and routine checks both count, so nothing is being analysed.",
+                           facts, warning=True,
+                           remediation="Look at the model containers and the error list on the dashboard. "
+                                       "Restarting RapidAlert (sudo systemctl restart rapidalert) clears a stuck queue.")
+        else:
+            if self._stalled_mailed and self._stalled_since is not None:
+                mins = int((now - self._stalled_since) // 60)
+                self._mail("CHECKS_RESUMED", "RapidAlert is checking the cameras again",
+                           f"Checks are running again after about {mins} minutes.", facts, warning=False, remediation="Nothing to do.")
+            self._stalled_polls, self._stalled_since, self._stalled_mailed = 0, None, False
+
+        # One camera left behind while others are checked: error log only.
+        for cam in list(self._overdue_polls):
+            if cam not in overdue:
+                self._overdue_polls.pop(cam, None)
+                self._overdue_logged.discard(cam)
+        if st.get("checks_stalled"):
+            return                                   # already reported as a whole
+        for cam in overdue:
+            self._overdue_polls[cam] = self._overdue_polls.get(cam, 0) + 1
+            if self._overdue_polls[cam] >= CHECKS_CONFIRM_POLLS and cam not in self._overdue_logged:
+                self._overdue_logged.add(cam)
+                if self.log_error:
+                    self.log_error(
+                        message=f"Camera is sending video but has not been checked for more than three check intervals "
+                                f"(interval {interval:.0f} s; the camera waiting longest: {st.get('oldest_check_age_s')} s)",
+                        component="Scheduler", camera=cam, severity="WARNING", error_type="CheckOverdue",
+                        effect="This camera is not being analysed while others are; logged once until it is checked again")

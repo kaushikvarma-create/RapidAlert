@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import faulthandler
 import json
 import os
 import sys
@@ -43,6 +44,7 @@ from backend.core.config import (
     CONFIG_DIR,
     DATA_DIR,
     FRONTEND_DIR,
+    LOGS_DIR,
     DATABASE_PATH,
     CLIPS_DIR,
     SYSTEM_CONFIG_PATH,
@@ -98,7 +100,7 @@ from backend.services.watchdog import SystemWatchdog
 from backend.services.watchdog_emailer import WatchdogEmailer
 from backend.services.whatsapp_notifier import whatsapp_notifier
 from backend.services.clip_service import clip_service
-from backend.services.blackbox import blackbox
+from backend.services.blackbox import blackbox, read_sample as blackbox_read_sample
 from backend.services.diagnostics import Diagnostics
 from backend.services.container_manager import container_manager
 from backend.services.mediamtx_service import mediamtx_service, get_safe_cam_slug
@@ -195,10 +197,75 @@ def _diag_shards_healthy() -> str:
     return f"{'OK' if shards and good == len(shards) else 'PROBLEM'}: {good} of {len(shards)} healthy"
 
 
-diagnostics = Diagnostics(watchdog_emailer, cameras_online=_diag_cameras_online, shards_healthy=_diag_shards_healthy)
+_APP_STARTED_MONO = time.monotonic()
+CHECK_OVERDUE_FACTOR = 3.0        # a camera sending video is overdue after this many check intervals...
+CHECK_OVERDUE_MIN_EXTRA_SEC = 600.0   # ...and at least this long past one interval
+
+
+def _app_state() -> dict:
+    """
+    The application in a dozen numbers: cameras sending video, queue, model containers, and
+    whether the routine checks are keeping up. Read by the black box every few seconds (so the
+    record of a stop shows what RapidAlert was doing), stored with every logged error, and
+    watched by the diagnostics thread, which reports when routine checks stop.
+    """
+    cams = [c["name"] for c in camera_manager.get_config() if c.get("enabled", True) and c.get("name")]
+    live = [c for c in cams if (lambda age: age is not None and age < 30)(frame_store.get_frame_age(c))]
+    shards = getattr(vlm_pool, "_shards", [])
+    now = time.monotonic()
+    intervals = scheduler._heartbeat_intervals()
+    default_hb = float(scheduler.default_heartbeat_sec)
+    last = scheduler._last_analyzed
+    # A camera never checked since the start counts from the start (and the start itself is not a stall).
+    age = {c: now - max(last.get(c, 0.0), _APP_STARTED_MONO) for c in live}
+    limit = {c: max(CHECK_OVERDUE_FACTOR * intervals.get(c, default_hb),
+                    intervals.get(c, default_hb) + CHECK_OVERDUE_MIN_EXTRA_SEC) for c in live}
+    overdue = sorted(c for c in live if age[c] > limit[c])
+    return {
+        "cams": len(cams),
+        "cams_live": len(live),
+        "cams_dead": [c for c in cams if c not in live][:12],
+        "shards": len(shards),
+        "shards_ok": sum(1 for sh in shards if getattr(sh, "healthy", False)),
+        "workers": scheduler.concurrency,
+        "queue": scheduler.queue_depth,
+        "in_flight": scheduler.in_flight_count,
+        "checked_total": scheduler._total_analyzed,
+        "check_interval_s": default_hb,
+        "last_check_age_s": int(min(age.values())) if age else None,       # newest check of any live camera
+        "oldest_check_age_s": int(max(age.values())) if age else None,     # the live camera waiting longest
+        "overdue": overdue[:12],
+        "overdue_n": len(overdue),
+        "checks_stalled": bool(live) and len(overdue) == len(live),
+        "errors_listed": error_tracker.count(),
+    }
+
+
+def _error_context() -> dict:
+    """Stored with every logged error (logs/errors.jsonl): the machine and the application at that moment."""
+    ctx: dict = {}
+    try:
+        s = blackbox_read_sample()
+        machine = {k: s[k] for k in ("hot", "temp", "fan_rpm", "fan_pwm", "alarms", "oc", "cool", "cpu", "load1",
+                                     "procs", "mem_avail_gb", "swap_used_gb", "disk_free_gb", "net", "up", "boot") if k in s}
+        machine["supply_v"] = s.get("pwr", {}).get("in_v")
+        machine["power_w"] = s.get("pwr", {}).get("in_w")
+        ctx["machine"] = machine
+    except Exception as e:
+        ctx["machine"] = {"error": f"{type(e).__name__}: {e}"}
+    try:
+        ctx["app"] = _app_state()
+    except Exception as e:
+        ctx["app"] = {"error": f"{type(e).__name__}: {e}"}
+    return ctx
+
+
+diagnostics = Diagnostics(watchdog_emailer, cameras_online=_diag_cameras_online, shards_healthy=_diag_shards_healthy,
+                          app_state=_app_state, log_error=error_tracker.capture_error)
 alert_engine.set_notifier(whatsapp_notifier.notify)   # HIGH alerts to WhatsApp, if config/whatsapp.json enables it
 error_tracker.set_broadcaster(ws_manager.broadcast)
 error_tracker.set_watchdog_emailer(watchdog_emailer)
+error_tracker.set_context_provider(_error_context)
 
 scene_trigger = SceneTriggerEngine(
     frame_store=frame_store,
@@ -235,18 +302,92 @@ watchdog = SystemWatchdog(
 
 _bg_tasks = []
 _is_shutting_down = False
+_crash_file = None                 # kept open for the life of the process (faulthandler writes to it)
+CRASH_LOG_PATH = LOGS_DIR / "crash_tracebacks.log"
+_CRASH_MARK = "=== RapidAlert backend started"
+
+
+def _report_previous_native_crash() -> None:
+    """If the previous run left a dump in crash_tracebacks.log (it died below Python), log it as an error now."""
+    try:
+        with open(CRASH_LOG_PATH, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 256 * 1024))
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return
+    head, mark, after = text.rpartition(_CRASH_MARK)
+    if not mark:
+        return
+    started_line, _, dump = after.partition("\n")
+    dump = dump.strip()
+    if not dump:
+        return
+    first = dump.splitlines()[0]
+    error_tracker.capture_error(
+        message=f"The previous run ({started_line.strip(' =')}) died below Python: {first}. "
+                f"Where each thread was: {' | '.join(l.strip() for l in dump.splitlines()[1:14])}"[:1800],
+        component="Process",
+        effect=f"The backend was killed by a fault in native code and was restarted; full dump in {CRASH_LOG_PATH}",
+        severity="ERROR",
+        error_type="NativeCrash",
+    )
 
 
 def _install_crash_logging() -> None:
     """
     Route failures that would otherwise only reach the console (or nowhere) into the error log:
-    the dashboard's error list, logs/errors.log and the error_logs table.
+    the dashboard's error list, logs/errors.log, logs/errors.jsonl and the error_logs table.
 
       - a background thread dying on an uncaught exception
       - an asyncio task or callback failing with nobody awaiting it (a background loop that
         stops silently is the "it just stopped and we don't know why" case)
+      - an exception nobody caught on the main thread, and one raised where Python cannot
+        raise it (inside a destructor or a garbage-collection callback)
+      - a crash below Python (segmentation fault, abort, bus error in a video or maths
+        library): no exception exists, so where every thread was is dumped to
+        logs/crash_tracebacks.log, and the next start logs it as an error
     Unhandled errors inside API requests are covered by _unhandled_api_error below.
     """
+    global _crash_file
+    try:
+        _report_previous_native_crash()
+        _crash_file = open(CRASH_LOG_PATH, "a", encoding="utf-8")
+        _crash_file.write(f"\n{_CRASH_MARK} {time.strftime('%Y-%m-%d %H:%M:%S')} pid {os.getpid()} ===\n")
+        _crash_file.flush()
+        faulthandler.enable(file=_crash_file, all_threads=True)
+    except Exception as e:
+        print(f"[CrashLog] ⚠️ native-crash dumps are not being recorded: {type(e).__name__}: {e}")
+
+    def _main_hook(exc_type, exc, tb):
+        if not issubclass(exc_type, (KeyboardInterrupt, SystemExit)):
+            try:
+                error_tracker.capture_exception(
+                    exc if exc is not None else exc_type(), component="Process",
+                    effect="An exception nobody caught reached the top of the main thread; the backend is going down",
+                    severity="ERROR",
+                )
+            except Exception:
+                pass
+        sys.__excepthook__(exc_type, exc, tb)
+
+    sys.excepthook = _main_hook
+
+    def _unraisable_hook(unraisable):
+        try:
+            if unraisable.exc_value is not None and not _is_shutting_down:
+                error_tracker.capture_exception(
+                    unraisable.exc_value, component="Process",
+                    effect=f"Exception where Python could not raise it ({unraisable.err_msg or 'in a destructor or callback'}: "
+                           f"{str(unraisable.object)[:120]}); it was ignored",
+                    severity="WARNING",
+                )
+        except Exception:
+            pass
+        sys.__unraisablehook__(unraisable)
+
+    sys.unraisablehook = _unraisable_hook
+
     def _thread_hook(args):
         if args.exc_type is SystemExit:
             return
@@ -1241,6 +1382,19 @@ def api_get_metrics():
         "is_mig": is_mig,
     })
     return m
+
+
+@app.get("/api/blackbox/app-state")
+async def api_blackbox_app_state():
+    """What the black box recorder asks every few seconds. Deliberately on the event loop: if
+    the loop is stuck this does not answer, and the recorder writes that down."""
+    return _app_state()
+
+
+@app.get("/api/errors/journal", dependencies=[Depends(require_admin)])
+async def api_errors_journal(limit: int = Query(100, ge=1, le=1000)):
+    """The newest complete error records (stack trace and machine/application state) from logs/errors.jsonl."""
+    return {"errors": await asyncio.to_thread(error_tracker.read_journal, limit)}
 
 
 @app.get("/api/health/vlm")

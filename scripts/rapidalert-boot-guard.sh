@@ -43,7 +43,20 @@ session_ok()  {
     done
     return 1
 }
-anydesk_state() { timeout 12 runuser -l "${RUN_USER}" -c 'anydesk --get-status' 2>/dev/null | head -1; }
+# Online = an AnyDesk process holds an open connection to a server outside this machine (it keeps
+# one to its relay for as long as it can be reached). Read from the connection table. Do NOT ask
+# AnyDesk itself: every 'anydesk --get-status' leaves file handles open in its service, which
+# stopped working at 16,384 of them on 27 and 28 Nov 2026 while the command still said "online".
+anydesk_state() {
+    if ss -H -tnp state established 2>/dev/null |
+       awk '/\("anydesk"/ && $4 !~ /^(127\.|\[::1\]|\[::ffff:127\.)/ {found=1} END {exit !found}'; then
+        echo online
+    elif pgrep -x anydesk >/dev/null 2>&1; then
+        echo offline
+    else
+        echo "not running"
+    fi
+}
 anydesk_ok()    { [ "$(anydesk_state)" = "online" ]; }
 internet_ok()   { ping -c1 -W3 1.1.1.1 >/dev/null 2>&1 || ping -c1 -W3 8.8.8.8 >/dev/null 2>&1; }
 

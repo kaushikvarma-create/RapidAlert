@@ -122,3 +122,54 @@ def test_supply_sag_is_judged_against_the_usual_voltage(diag, monkeypatch):
     diag.check_heat_and_supply()
     assert [m["event_type"] for m in diag.emailer.sent] == ["DIAG_SUPPLY"]
     assert "22.0 V" in diag.emailer.sent[0]["title"] and "28.0 V" in diag.emailer.sent[0]["title"]
+
+
+def _state(**kw):
+    base = {"cams": 24, "cams_live": 20, "check_interval_s": 300.0, "last_check_age_s": 12, "oldest_check_age_s": 310,
+            "overdue": [], "overdue_n": 0, "checks_stalled": False, "queue": 0, "in_flight": 2, "workers": 2,
+            "shards": 2, "shards_ok": 2, "checked_total": 500}
+    base.update(kw)
+    return base
+
+
+def _poll(diag, state):
+    diag.app_state = lambda: state
+    diag._last_warn.pop("checks_poll", None)           # as if a minute had passed
+    diag.check_routine_checks()
+
+
+def test_stopped_checks_are_logged_and_mailed_once_then_resumed(diag):
+    logged = []
+    diag.log_error = lambda **kw: logged.append(kw)
+    stalled = _state(checks_stalled=True, overdue=["A", "B"], overdue_n=20, last_check_age_s=1000)
+    _poll(diag, stalled)
+    assert diag.emailer.sent == [] and logged == []     # one poll is not enough
+    _poll(diag, stalled)
+    _poll(diag, stalled)
+    assert [m["event_type"] for m in diag.emailer.sent] == ["DIAG_CHECKS_STOPPED"]
+    assert diag.emailer.sent[0]["recipients"] == ["main@example.com"]
+    assert len(logged) == 1 and logged[0]["error_type"] == "ChecksStalled" and logged[0]["severity"] == "ERROR"
+    _poll(diag, _state())
+    assert [m["event_type"] for m in diag.emailer.sent] == ["DIAG_CHECKS_STOPPED", "DIAG_CHECKS_RESUMED"]
+
+
+def test_one_camera_left_behind_is_logged_once_without_a_mail(diag):
+    logged = []
+    diag.log_error = lambda **kw: logged.append(kw)
+    behind = _state(overdue=["GATE"], overdue_n=1, oldest_check_age_s=1300)
+    for _ in range(4):
+        _poll(diag, behind)
+    assert diag.emailer.sent == []
+    assert len(logged) == 1 and logged[0]["camera"] == "GATE" and logged[0]["severity"] == "WARNING"
+    _poll(diag, _state())                               # checked again
+    _poll(diag, behind)
+    _poll(diag, behind)
+    assert len(logged) == 2                             # a new episode is logged again
+
+
+def test_routine_checks_are_not_judged_in_the_first_minutes(diag):
+    diag._started = time.monotonic() - 60
+    diag.log_error = lambda **kw: (_ for _ in ()).throw(AssertionError("too early"))
+    for _ in range(3):
+        _poll(diag, _state(checks_stalled=True, overdue=["A"]))
+    assert diag.emailer.sent == []
