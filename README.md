@@ -249,6 +249,7 @@ The module does not depend on the rest of RapidAlert (it needs only a frame buff
 * **Request:** `POST <url>` as `multipart/form-data` with one field, `ServeReqData`, holding the JSON `{"Title", "Description", "EnterpriseCode", "PropertyId", "Priority", "DeviceType", "Category", "BimIdentifier", "CDATE", "ImageUrl": [...], "videoUrl": [...]}`, plus the fixed `request_fields`. `CDATE` is the time of the alert in milliseconds.
 * **How often:** one request per incident (follow-up checks do not raise another) and at most one per camera in `cooldown_sec` (600 s).
 * **If the upload fails**, the request is still sent, without the media links. If the clip is not ready within `clip_wait_sec` (45 s), it is sent with the picture only.
+* **If the system does not answer:** the request is kept in `data/service_requests_pending.json` and sent again every `resend_every_sec` (300 s) for `resend_hours` (24 h), also after a restart. The ticket carries the time of the alert, not of the sending. Only a request the system refuses as such (HTTP 400, 413, 422) is not sent again.
 * **Record:** every request and the system's answer is appended to `data/service_requests.jsonl`. A request that could not be raised (the system did not answer after all retries, or refused it) is also written to the error log as `ServiceRequestFailed`.
 
 Settings are in `config/service_request.json` (off by default).
@@ -264,6 +265,7 @@ Settings are in `config/service_request.json` (off by default).
 | `severities` (`["HIGH"]`), `priority_map` | which alerts raise a request, and the `Priority` word for each severity |
 | `category`, `camera_categories` | `Category`: the default, and per camera where it differs |
 | `bim_identifier`, `camera_bim_identifiers` | `BimIdentifier`: the default, and per camera |
+| `resend_every_sec` (300), `resend_hours` (24) | how often and how long a request the system did not take is sent again |
 | `request_fields` | further fixed fields sent in every request, such as `CurrentStatus` and `AYN`. Without a date and these, the system stores the request but does not list it |
 | `title` | `Title` template; `{severity}`, `{camera}` and `{time}` are filled in |
 

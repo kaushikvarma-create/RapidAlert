@@ -181,6 +181,7 @@ class DeadlineScheduler:
             asyncio.create_task(self._tune_loop(), name="scheduler-tune"),
             asyncio.create_task(self._metrics_loop(), name="scheduler-metrics"),
             asyncio.create_task(self._clip_pruner_loop(), name="scheduler-clip-pruner"),
+            asyncio.create_task(service_request.resend_loop(), name="service-request-resend"),
         ]
         print(
             f"[Scheduler] ✅ Started — {self._concurrency} workers, "

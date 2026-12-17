@@ -348,3 +348,78 @@ def test_upload_failure_keeps_the_reason_the_system_gave(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="S3 upload failed"):
         n._upload({"media_upload_url": "u", "enterprise_code": "A", "property_id": "P"},
                   {"kind": "image", "filename": "C.jpeg", "content_type": "image/jpeg", "b64": JPEG})
+
+
+# ── Requests the system did not take are kept and sent again ─────────
+
+def raise_alerts(n, *alerts):
+    async def run():
+        for a in alerts:
+            n.notify(a)
+        await asyncio.gather(*list(n._tasks))
+    asyncio.run(run())
+
+
+def kept(n):
+    return [x["alert"]["id"] for x in n._pending()]
+
+
+def test_request_is_kept_until_the_system_takes_it_also_after_a_restart(tmp_path, monkeypatch):
+    from backend.services import service_request as sr
+    logged = []
+    monkeypatch.setattr(sr.error_tracker, "capture_error", lambda message, **kw: logged.append(message))
+    now = sr.time.time()
+    n = make(tmp_path)
+    n._post = lambda cfg, payload: (False, 0, "network error (ConnectTimeout)")
+    clip = tmp_path / "c.mp4"
+    clip.write_bytes(b"v")
+
+    async def run():
+        async def make_clip():
+            return {"path": str(clip)}
+        n.notify(alert(id="A", ts=now), asyncio.ensure_future(make_clip()))
+        await asyncio.gather(*list(n._tasks))
+    asyncio.run(run())
+    assert kept(n) == ["A"] and len(logged) == 1 and "sent again for 24 hours" in logged[0]
+    assert asyncio.run(n.resend_pending()) == 0 and kept(n) == ["A"]
+    assert len(logged) == 1 and len((tmp_path / "log.jsonl").read_text().splitlines()) == 1     # no entry per attempt
+
+    later = make(tmp_path)                             # the backend was restarted, the system is back
+    assert asyncio.run(later.resend_pending()) == 1 and kept(later) == []
+    assert later.posts[0]["CDATE"] == int(now * 1000) and later.posts[0]["videoUrl"]
+    assert asyncio.run(later.resend_pending()) == 0 and len(later.posts) == 1                   # once
+
+
+def test_a_request_that_went_through_or_was_refused_is_not_kept(tmp_path):
+    n = make(tmp_path)
+    raise_alerts(n, alert())
+    assert kept(n) == []
+    n._post = lambda cfg, payload: (False, 400, "bad request")
+    raise_alerts(n, alert(id="B", incident_id="INC-B", cam="GATE"))
+    assert kept(n) == []
+
+
+def test_resending_stops_at_the_first_failure_and_gives_up_in_the_end(tmp_path, monkeypatch):
+    from backend.services import service_request as sr
+    logged, tried = [], []
+    monkeypatch.setattr(sr.error_tracker, "capture_error", lambda message, **kw: logged.append(message))
+    n = make(tmp_path)
+    now = sr.time.time()
+    n._write_pending([{"alert": alert(id=i, ts=now), "clip_path": None, "until": until}
+                      for i, until in (("old", now - 1), ("one", now + 900), ("two", now + 900))])
+
+    def post(cfg, payload):
+        tried.append(cfg.get("retry_now"))
+        return False, 503, "busy"
+
+    n._post = post
+    asyncio.run(n.resend_pending())
+    assert kept(n) == ["one", "two"] and tried == [False]
+    assert len(logged) == 1 and "old" in logged[0] and "given up" in logged[0]
+
+
+def test_an_alert_being_sent_is_not_sent_a_second_time(tmp_path):
+    n = make(tmp_path)
+    n._keep(alert(id="A", ts=4e9), None, n.load_config())
+    n._sending.add("A")
+    assert asyncio.run(n.resend_pending()) == 0 and n.posts == [] and kept(n) == ["A"]
