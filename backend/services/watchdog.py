@@ -59,11 +59,13 @@ class SystemWatchdog:
         self._task: Optional[asyncio.Task] = None
         self._start_time = time.monotonic()
         self._stale_camera_warnings: dict[str, float] = {}
+        self._no_frame_since: dict[str, float] = {}           # camera -> when it was first seen without any frame
         self._unhealthy_shard_warnings: dict[str, float] = {}
         self._last_process_sweep_ts: float = 0.0
         
         # State tracking for critical alert incidents & resolutions
         self._camera_blackout_active = False
+        self._blackout_clear_since: Optional[float] = None    # when the stale count last fell below the blackout level
         self._vllm_cluster_down_active = False
         self._disk_critical_active = False
         self._container_crashes_active: dict[str, bool] = {}
@@ -323,18 +325,8 @@ class SystemWatchdog:
                     severity="WARNING",
                 )
 
-    async def _run_health_checks(self) -> None:
-        now = time.monotonic()
-
-        # ── 1. Periodic Process Table Sanitation Sweep (Every 30s) ───────────
-        if now - self._last_process_sweep_ts >= 30.0:
-            self._last_process_sweep_ts = now
-            try:
-                await asyncio.to_thread(self.audit_and_sanitize_processes, False)
-            except Exception as exc:
-                print(f"[Watchdog] ⚠️ Error during process sanitation sweep: {exc}")
-
-        # ── 2. Camera Stream Staleness & Blackout Checker ─────────────────────
+    def _check_cameras(self, now: float) -> None:
+        """Stale and never-connected camera streams: a warning per camera, and the blackout mail."""
         active_cams = self.camera_manager.get_active_cameras()
         total_cams = len(active_cams)
         stale_count = 0
@@ -342,11 +334,24 @@ class SystemWatchdog:
 
         for cam_name in active_cams:
             age = self.frame_store.get_frame_age(cam_name)
+            if age is None:
+                # No frame at all yet. After 2 minutes that is as dead as a frozen stream, but it
+                # was never warned about and never counted for the blackout mail. The 2 minutes
+                # run from the start of this process, or for a camera added or re-pointed later,
+                # from the first check that found it without frames.
+                since = self._no_frame_since.setdefault(
+                    cam_name, self._start_time if now - self._start_time <= 120.0 else now)
+                if now - since > 120.0:
+                    age = now - since
+            else:
+                self._no_frame_since.pop(cam_name, None)
             if age is not None and age > 15.0:
                 stale_count += 1
                 stale_cam_names.append(cam_name)
-                last_warn = self._stale_camera_warnings.get(cam_name, 0.0)
-                if now - last_warn > 60.0:  # Warn once per minute per camera
+                last_warn = self._stale_camera_warnings.get(cam_name)
+                # When it stops, then once an hour. One line a minute per dead camera was 98% of
+                # the error log and pushed the real faults out of it.
+                if last_warn is None or now - last_warn > 3600.0:
                     self._stale_camera_warnings[cam_name] = now
                     error_tracker.capture_error(
                         message=f"Camera feed '{cam_name}' has not received frames for {age:.1f}s (RTSP stream may be frozen)",
@@ -360,6 +365,7 @@ class SystemWatchdog:
 
         # Critical Camera Blackout Detection (>50% of feeds dead or frozen > 30s)
         if total_cams > 0 and stale_count >= max(2, total_cams // 2) and (now - self._start_time > 45.0):
+            self._blackout_clear_since = None
             if not self._camera_blackout_active and self.emailer:
                 self._camera_blackout_active = True
                 self.emailer.send_critical_alert(
@@ -374,15 +380,37 @@ class SystemWatchdog:
                     severity="CRITICAL",
                     remediation="Check network switch connectivity and RTSP camera stream URLs.",
                 )
-        elif self._camera_blackout_active and stale_count == 0:
-            self._camera_blackout_active = False
-            if self.emailer:
-                self.emailer.send_resolution_alert(
-                    event_type="CAMERA_BLACKOUT",
-                    title=f"All {total_cams} Camera Feeds Restored & Streaming",
-                    message="All CCTV camera feeds have recovered normal frame rates and NVDEC/OpenCV ingestion.",
-                    details={"Active Cameras": total_cams},
-                )
+        elif self._camera_blackout_active and total_cams > 0:
+            # Fewer than half are down again. The blackout ends once that has held for 5 minutes,
+            # so the next one is reported again. Before, it ended only with every camera back,
+            # which with one camera down for days meant never: every later blackout was silent.
+            if self._blackout_clear_since is None:
+                self._blackout_clear_since = now
+            elif now - self._blackout_clear_since >= 300.0:
+                self._camera_blackout_active = False
+                self._blackout_clear_since = None
+                if self.emailer:
+                    self.emailer.send_resolution_alert(
+                        event_type="CAMERA_BLACKOUT",
+                        title=f"Camera Feeds Recovered: {total_cams - stale_count} of {total_cams} Streaming",
+                        message=f"{total_cams - stale_count} of {total_cams} camera feeds are streaming again.",
+                        details={"Active Cameras": f"{total_cams - stale_count}/{total_cams}",
+                                 "Still down": ", ".join(stale_cam_names) or "none"},
+                    )
+
+    async def _run_health_checks(self) -> None:
+        now = time.monotonic()
+
+        # ── 1. Periodic Process Table Sanitation Sweep (Every 30s) ───────────
+        if now - self._last_process_sweep_ts >= 30.0:
+            self._last_process_sweep_ts = now
+            try:
+                await asyncio.to_thread(self.audit_and_sanitize_processes, False)
+            except Exception as exc:
+                print(f"[Watchdog] ⚠️ Error during process sanitation sweep: {exc}")
+
+        # ── 2. Camera Stream Staleness & Blackout Checker ─────────────────────
+        self._check_cameras(now)
 
         # ── 3. Memory Pressure Monitoring ──────────────────────────────────────
         # Note: Avoid manual synchronous gc.collect() on event loop to prevent latency spikes.

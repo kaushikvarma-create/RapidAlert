@@ -543,5 +543,100 @@ class TestEmailerDelivery(unittest.TestCase):
             self.assertEqual(sent[0]["event_type"], "UNEXPECTED_CRASH_RECOVERY")
 
 
+
+
+class TestCameraChecks(unittest.TestCase):
+    """Stale and never-connected cameras: warnings that do not flood, and a blackout mail that fires again."""
+
+    def setUp(self):
+        self.ages = {}
+        self.cams = [f"CAM{i}" for i in range(10)]
+        cm, fs = MagicMock(), MagicMock()
+        cm.get_active_cameras.side_effect = lambda: list(self.cams)
+        fs.get_frame_age.side_effect = lambda c: self.ages.get(c, 0.5)
+        self.emailer = MagicMock()
+        self.w = SystemWatchdog(camera_manager=cm, frame_store=fs, vlm_pool=MagicMock(), ws_manager=MagicMock(),
+                                storage=MagicMock(), watchdog_emailer=self.emailer, container_mgr=MagicMock())
+        self.t0 = self.w._start_time
+        patcher = patch("backend.services.watchdog.error_tracker")
+        self.errors = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def warned(self):
+        return [c.kwargs["camera"] for c in self.errors.capture_error.call_args_list]
+
+    def test_stale_camera_is_warned_about_once_and_then_hourly(self):
+        self.ages["CAM0"] = 40.0
+        for minute in range(0, 61):
+            self.w._check_cameras(self.t0 + 1000 + 60 * minute)
+        self.assertEqual(self.warned(), ["CAM0"])                       # not once a minute
+        self.w._check_cameras(self.t0 + 1000 + 3601)
+        self.assertEqual(self.warned(), ["CAM0", "CAM0"])
+        self.ages["CAM0"] = 0.5                                         # back, then gone again: warned at once
+        self.w._check_cameras(self.t0 + 5000)
+        self.ages["CAM0"] = 40.0
+        self.w._check_cameras(self.t0 + 5015)
+        self.assertEqual(self.warned(), ["CAM0", "CAM0", "CAM0"])
+
+    def test_camera_that_never_sent_a_frame_counts_after_two_minutes(self):
+        self.ages["CAM3"] = None
+        self.w._check_cameras(self.t0 + 60)
+        self.assertEqual(self.warned(), [])                             # still connecting
+        self.w._check_cameras(self.t0 + 130)
+        self.assertEqual(self.warned(), ["CAM3"])
+        self.assertIn("130.0s", self.errors.capture_error.call_args.kwargs["message"])
+
+    def test_all_cameras_never_connected_after_a_start_sends_the_blackout_mail(self):
+        for c in self.cams:
+            self.ages[c] = None
+        self.w._check_cameras(self.t0 + 100)
+        self.emailer.send_critical_alert.assert_not_called()
+        self.w._check_cameras(self.t0 + 125)
+        self.emailer.send_critical_alert.assert_called_once()
+
+    def test_blackout_ends_after_five_steady_minutes_and_is_reported_again(self):
+        for c in self.cams[:6]:
+            self.ages[c] = 40.0
+        self.w._check_cameras(self.t0 + 1000)
+        self.assertEqual(self.emailer.send_critical_alert.call_count, 1)
+        for c in self.cams[1:6]:                                        # five come back, one stays down for days
+            self.ages[c] = 0.5
+        self.w._check_cameras(self.t0 + 1015)
+        self.w._check_cameras(self.t0 + 1200)
+        self.emailer.send_resolution_alert.assert_not_called()          # not yet steady for five minutes
+        self.w._check_cameras(self.t0 + 1320)
+        self.emailer.send_resolution_alert.assert_called_once()
+        details = self.emailer.send_resolution_alert.call_args.kwargs
+        self.assertIn("9 of 10", details["title"])
+        self.assertEqual(details["details"]["Still down"], "CAM0")
+        for c in self.cams[:6]:                                         # a second blackout is mailed again
+            self.ages[c] = 40.0
+        self.w._check_cameras(self.t0 + 2000)
+        self.assertEqual(self.emailer.send_critical_alert.call_count, 2)
+
+    def test_count_bouncing_around_the_level_gives_one_mail_not_a_pair_each_time(self):
+        for step in range(20):                                          # 6 down, 4 down, 6 down ... every 30 s
+            down = 6 if step % 2 == 0 else 4
+            for i, c in enumerate(self.cams):
+                self.ages[c] = 40.0 if i < down else 0.5
+            self.w._check_cameras(self.t0 + 1000 + 30 * step)
+        self.assertEqual(self.emailer.send_critical_alert.call_count, 1)
+        self.emailer.send_resolution_alert.assert_not_called()
+
+    def test_camera_added_later_gets_its_own_two_minutes(self):
+        self.w._check_cameras(self.t0 + 100)                            # every camera has frames
+        self.cams.append("NEW")                                         # added days later, still connecting
+        self.ages["NEW"] = None
+        self.w._check_cameras(self.t0 + 500000)
+        self.w._check_cameras(self.t0 + 500100)
+        self.assertEqual(self.warned(), [])
+        self.w._check_cameras(self.t0 + 500125)
+        self.assertEqual(self.warned(), ["NEW"])
+        self.assertIn("125.0s", self.errors.capture_error.call_args.kwargs["message"])
+        self.ages["NEW"] = 0.5                                          # it connects: forgotten
+        self.w._check_cameras(self.t0 + 500200)
+        self.assertNotIn("NEW", self.w._no_frame_since)
+
+
 if __name__ == "__main__":
     unittest.main()
