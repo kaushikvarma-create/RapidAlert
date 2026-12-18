@@ -250,9 +250,10 @@ The module does not depend on the rest of RapidAlert (it needs only a frame buff
 * **Picture on the system's own page:** with `picture_field` set (`uploadimage`), the picture file also goes in the request itself. The system stores that copy on the ticket's first timeline entry, which is the picture its page shows; the page does not read `ImageUrl` or `videoUrl`.
 * **Several pictures:** with `pictures` above 1 (3 here), that many of the frames the model was given are sent, spread evenly from the first to the last: for a motion trigger the moment before, the trigger and the moment after. Each is uploaded and linked in `ImageUrl`, and the picture in the request itself is one sheet showing them side by side, numbered, with the camera and time. The sheet is kept under `max_request_bytes`.
 * **Video:** with `send_video` off the clip is neither waited for nor uploaded (the clip is still made and kept on this machine).
+* **A second look first:** with `confirm_wait_sec` above 0 (90 here), the first `HIGH` look of a camera does not raise the request at once. The request waits for the next look of that camera, normally the follow-up check about 25 seconds later. `HIGH` again raises it, with both descriptions; a follow-up of the same incident that is not `HIGH` drops it; if no second look comes within that time it is raised anyway. A request that waits is already in the pending file, so a restart cannot lose it.
 * **How often:** one request per incident (follow-up checks do not raise another) and at most one per camera in `cooldown_sec` (600 s).
 * **If the upload fails**, the request is still sent, without the media links. If the clip is not ready within `clip_wait_sec` (45 s), it is sent with the picture only.
-* **If the system does not answer:** the request is kept in `data/service_requests_pending.json` and sent again every `resend_every_sec` (300 s) for `resend_hours` (24 h), also after a restart. The ticket carries the time of the alert, not of the sending. Only a request the system refuses as such (HTTP 400, 413, 422) is not sent again.
+* **If the system does not answer:** the request is kept in `data/service_requests_pending.json` and sent again every `resend_every_sec` (300 s) for `resend_hours` (24 h), also after a restart. The ticket carries the time of the alert, not of the sending. A request the system refuses as such (HTTP 400, 413, 422) is not sent again. One that went out and got no answer may already have been raised, so it is sent once more by the next pass and then given up: at most one repeat.
 * **Record:** every request and the system's answer is appended to `data/service_requests.jsonl`. A request that could not be raised (the system did not answer after all retries, or refused it) is also written to the error log as `ServiceRequestFailed`.
 
 Settings are in `config/service_request.json` (off by default).
@@ -273,6 +274,7 @@ Settings are in `config/service_request.json` (off by default).
 | `picture_field` | name of the form field that carries the picture file in the request itself; empty sends the links only |
 | `pictures` (1), `max_request_bytes` (1000000) | how many frames of the alert are sent, and the size the request with its picture sheet is kept under |
 | `send_video` (`true`) | `false` holds the video: no wait for the clip and no upload |
+| `confirm_wait_sec` (0) | above 0: how long a request waits for a second `HIGH` look of the camera before it is raised anyway |
 | `request_fields` | further fixed fields sent in every request, such as `CurrentStatus` and `AYN`. Without a date and these, the system stores the request but does not list it |
 | `title` | `Title` template; `{severity}`, `{camera}` and `{time}` are filled in |
 

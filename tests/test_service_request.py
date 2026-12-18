@@ -623,3 +623,247 @@ def test_pictures_stay_with_a_request_that_is_sent_again(tmp_path):
     later = make(tmp_path, pictures=3)
     assert asyncio.run(later.resend_pending()) == 1
     assert [u[1] for u in later.uploads] == ["C_BLOCK_GF_1.jpeg", "C_BLOCK_GF_2.jpeg", "C_BLOCK_GF_3.jpeg"]
+
+
+# ── A second look before the request is raised (confirm_wait_sec) ────
+
+def recheck(severity, **over):
+    """The re-check of the incident of alert()."""
+    return alert(**dict({"id": "EVT-FU", "severity": severity, "is_followup": True, "observation": "Still there."}, **over))
+
+
+async def settle(n):
+    await asyncio.gather(*[t for t in n._tasks if not t.done()], return_exceptions=True)
+
+
+def test_request_waits_and_is_dropped_when_the_recheck_is_not_high(tmp_path, capsys):
+    n = make(tmp_path, confirm_wait_sec=30)
+
+    async def run():
+        assert n.notify(alert()) is True
+        assert n.posts == [] and kept(n) == ["EVT-1"]            # on disk while it waits
+        assert n.notify(recheck("LOW")) is False
+        await asyncio.sleep(0.05)
+
+    asyncio.run(run())
+    assert n.posts == [] and n.uploads == [] and kept(n) == [] and n._held == {} and n._sending == set()
+    assert "said LOW" in capsys.readouterr().out
+
+
+def test_second_high_look_raises_the_first_alert_with_both_descriptions(tmp_path):
+    n = make(tmp_path, confirm_wait_sec=30)
+
+    async def run():
+        n.notify(alert(ts=1000.0))
+        assert n.notify(recheck("HIGH", ts=1023.0)) is True
+        await settle(n)
+        assert n.notify(recheck("HIGH", id="EVT-FU2")) is False                      # same incident: once
+        assert n.notify(alert(id="EVT-9", incident_id="INC-9")) is False             # same camera: cooldown
+
+    asyncio.run(run())
+    assert len(n.posts) == 1 and n.posts[0]["CDATE"] == 1000000
+    assert n.posts[0]["Description"].startswith("Smoke is filling the corridor. Second check 23 s later: Still there. (Camera C_BLOCK_GF")
+    assert kept(n) == [] and n._held == {}
+
+
+def test_high_look_of_another_incident_confirms_and_unrelated_looks_do_not_drop(tmp_path):
+    n = make(tmp_path, confirm_wait_sec=30)
+
+    async def run():
+        n.notify(alert())
+        assert n.notify(alert(id="EVT-2", incident_id="INC-2", severity="LOW")) is False          # not its re-check
+        assert n.notify(alert(id="EVT-3", cam="ENTRY_GATE", incident_id="INC-1", severity="LOW", is_followup=True)) is False
+        assert n.notify(alert(id="EVT-5", incident_id="INC-5", activity="MANUAL_TEST")) is False    # a test is no second look
+        assert "C_BLOCK_GF" in n._held
+        assert n.notify(alert(id="EVT-4", incident_id="INC-4")) is True                             # HIGH again
+        await settle(n)
+
+    asyncio.run(run())
+    assert [p["Title"] for p in n.posts] == ["HIGH alert at C_BLOCK_GF"] and {"INC-1", "INC-4"} <= set(n._sent_incidents)
+
+
+def test_request_is_raised_anyway_when_no_second_look_comes(tmp_path):
+    n = make(tmp_path, confirm_wait_sec=0.05)
+
+    async def run():
+        n.notify(alert())
+        await asyncio.sleep(0.2)
+        await settle(n)
+
+    asyncio.run(run())
+    assert len(n.posts) == 1 and "The second check did not arrive." in n.posts[0]["Description"] and n._held == {}
+
+
+def test_a_waiting_request_is_left_alone_by_the_resend_pass_and_survives_a_restart(tmp_path):
+    import time
+    n = make(tmp_path, confirm_wait_sec=30)
+
+    async def run():
+        n.notify(alert(ts=time.time()))
+        assert await n.resend_pending() == 0 and n.posts == []
+
+    asyncio.run(run())
+    after_restart = make(tmp_path, confirm_wait_sec=30)
+    assert asyncio.run(after_restart.resend_pending()) == 1 and len(after_restart.posts) == 1 and kept(after_restart) == []
+
+
+def test_keep_holds_one_entry_per_alert(tmp_path):
+    n = make(tmp_path)
+    cfg = n.load_config()
+    n._keep(alert(ts=4e9), None, cfg)
+    n._keep(alert(ts=4e9), "/x/c.mp4", cfg)
+    assert kept(n) == ["EVT-1"] and n._pending()[0]["clip_path"] == "/x/c.mp4"
+
+
+# ── Answers that never came, and requests refused for themselves ─────
+
+def test_no_answer_to_a_request_that_went_out_is_not_repeated_at_once(tmp_path, monkeypatch):
+    import requests
+    from backend.services import service_request as sr
+    monkeypatch.setattr(sr, "RETRY_DELAYS", (0, 0))
+    calls = []
+    errors = {"kind": requests.ReadTimeout}
+
+    def fake_post(url, files=None, headers=None, timeout=None):
+        calls.append(url)
+        raise errors["kind"]("x")
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    n = ServiceRequestNotifier(tmp_path / "x.json", tmp_path / "l.jsonl", env_get=lambda name, default="": default)
+    ok, status, text = n._post({"url": "https://fm.example/p"}, {"Title": "t"})
+    assert (ok, status) == (False, sr.NO_ANSWER) and len(calls) == 1 and "may have raised it" in text
+
+    calls.clear()
+    errors["kind"] = requests.ConnectTimeout                 # never reached the system: tried again as before
+    assert n._post({"url": "https://fm.example/p"}, {"Title": "t"})[:2] == (False, 0) and len(calls) == 3
+
+
+def test_login_that_gets_no_answer_is_not_taken_for_an_unanswered_request(tmp_path, monkeypatch):
+    import requests
+    from backend.services import service_request as sr
+    monkeypatch.setattr(sr, "RETRY_DELAYS", (0,))
+
+    def fake_post(url, **kwargs):
+        raise requests.ReadTimeout("login is slow")
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    n = ServiceRequestNotifier(tmp_path / "x.json", tmp_path / "l.jsonl", env_get=lambda name, default="": CREDENTIALS.get(name, default))
+    ok, status, text = n._post(LOGIN, {})
+    assert (ok, status) == (False, 0) and "login: network error (ReadTimeout)" in text
+
+
+def test_resend_goes_past_a_request_refused_for_itself_and_stops_when_the_system_is_busy(tmp_path):
+    import time
+    n = make(tmp_path)
+    now = time.time()
+    n._write_pending([{"alert": alert(id=i, observation=i, ts=now), "clip_path": None, "until": now + 900}
+                      for i in ("one", "two", "three", "four")])
+    answers = {"one": (False, 404, "not found"), "two": (True, 200, "{}"), "three": (False, 503, "busy"), "four": (True, 200, "{}")}
+    tried = []
+
+    def post(cfg, payload, picture=None):
+        tried.append(payload["Description"].split(" ")[0])
+        return answers[tried[-1]]
+
+    n._post = post
+    assert asyncio.run(n.resend_pending()) == 1
+    assert tried == ["one", "two", "three"] and kept(n) == ["one", "three", "four"]
+
+
+def test_resend_skips_a_request_taken_since_the_pass_began(tmp_path):
+    import time
+    n = make(tmp_path)
+    now = time.time()
+    n._write_pending([{"alert": alert(id=i, ts=now), "clip_path": None, "until": now + 900} for i in ("one", "two")])
+    sent = []
+
+    def post(cfg, payload, picture=None):
+        sent.append(1)
+        n._forget("two")                                     # "two" goes through elsewhere meanwhile
+        return True, 200, "{}"
+
+    n._post = post
+    assert asyncio.run(n.resend_pending()) == 1 and len(sent) == 1 and kept(n) == []
+
+
+def test_which_network_errors_mean_the_request_may_have_arrived():
+    import requests
+    from urllib3.exceptions import MaxRetryError, NewConnectionError, ProtocolError, ReadTimeoutError
+    went_out = ServiceRequestNotifier._went_out
+    assert went_out(requests.ReadTimeout("slow"))
+    assert went_out(requests.exceptions.ChunkedEncodingError("cut in the answer"))
+    assert went_out(requests.ConnectionError(ProtocolError("Connection aborted.", ConnectionResetError(104, "reset"))))
+    assert went_out(requests.ConnectionError(ReadTimeoutError(None, "u", "read timed out")))
+    assert not went_out(requests.ConnectTimeout("never connected"))
+    assert not went_out(requests.ConnectionError(MaxRetryError(None, "u", NewConnectionError(None, "refused"))))
+    assert not went_out(requests.ConnectionError())
+
+
+def test_unanswered_request_is_sent_once_more_and_then_given_up(tmp_path, monkeypatch):
+    import time
+    from backend.services import service_request as sr
+    logged = []
+    monkeypatch.setattr(sr.error_tracker, "capture_error", lambda message, **kw: logged.append(message))
+    n = make(tmp_path)
+    n._post = lambda cfg, payload, picture=None: (False, sr.NO_ANSWER, "no answer after the request went out")
+    raise_alerts(n, alert(ts=time.time()))
+    assert kept(n) == ["EVT-1"] and n._pending()[0]["unanswered"] == 1 and "sent once more" in logged[0]
+    assert asyncio.run(n.resend_pending()) == 0 and kept(n) == []          # the second silence is the last
+    assert len(logged) == 2 and len(n.posts) == 0
+
+
+def test_resend_stops_at_a_request_that_gets_no_answer(tmp_path):
+    import time
+    from backend.services import service_request as sr
+    n = make(tmp_path)
+    now = time.time()
+    n._write_pending([{"alert": alert(id=i, observation=i, ts=now), "clip_path": None, "until": now + 900, "unanswered": 1}
+                      for i in ("one", "two", "three")])
+    tried = []
+
+    def post(cfg, payload, picture=None):
+        tried.append(payload["Description"].split(" ")[0])
+        return False, sr.NO_ANSWER, "no answer"
+
+    n._post = post
+    assert asyncio.run(n.resend_pending()) == 0
+    assert tried == ["one"] and kept(n) == ["two", "three"]                # the silent system is not asked for the rest
+
+
+def test_recheck_that_is_worse_confirms_and_an_unreadable_one_decides_nothing(tmp_path):
+    n = make(tmp_path, confirm_wait_sec=30)
+
+    async def run():
+        n.notify(alert())
+        assert n.notify(recheck("")) is False and "C_BLOCK_GF" in n._held              # no readable verdict: keep waiting
+        assert n.notify(recheck("EXTREME", id="EVT-FU2")) is True
+        await settle(n)
+
+    asyncio.run(run())
+    assert len(n.posts) == 1
+
+
+def test_unreadable_settings_when_the_wait_ends_do_not_lose_the_request(tmp_path):
+    n = make(tmp_path, confirm_wait_sec=0.05)
+
+    async def run():
+        n.notify(alert())
+        n.config_path.write_text("{ not json")
+        await asyncio.sleep(0.2)
+
+    asyncio.run(run())
+    assert n.posts == [] and kept(n) == ["EVT-1"] and n._held == {} and n._sending == set()
+
+
+def test_cancelled_clip_does_not_stop_the_request(tmp_path):
+    n = make(tmp_path)
+
+    async def run():
+        clip = asyncio.get_running_loop().create_future()
+        n.notify(alert(), clip)
+        await asyncio.sleep(0)
+        clip.cancel()
+        await settle(n)
+
+    asyncio.run(run())
+    assert len(n.posts) == 1 and n._sending == set()

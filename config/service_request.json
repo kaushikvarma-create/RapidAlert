@@ -33,5 +33,6 @@
   },
   "title": "{severity} alert at {camera}",
   "cooldown_sec": 600,
+  "confirm_wait_sec": 90,
   "clip_wait_sec": 45
 }

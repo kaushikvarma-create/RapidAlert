@@ -34,6 +34,11 @@ and a token that is no longer accepted (HTTP 401) is renewed once. The two login
 came from (scripts/service_request_setup.py). Without "login_url", a fixed SERVICE_REQUEST_AUTHORIZATION from .env
 is sent as the Authorization header, if there is one.
 
+A second look first: with "confirm_wait_sec" above 0, the first HIGH look of a camera does not
+raise the request at once. It waits for the next look of that camera: HIGH again raises it (with
+both descriptions), a re-check of the same incident that is not HIGH drops it, and if no second
+look comes in that time it is raised anyway, so a failed re-check never costs a real alert.
+
 One request per incident (follow-up checks do not raise another) and at most one per camera
 in cooldown_sec. A request is kept in data/service_requests_pending.json until the system has
 taken it: while the system does not answer it is sent again every resend_every_sec, for
@@ -86,6 +91,7 @@ DEFAULTS: Dict[str, Any] = {
     "request_fields": {},              # further fixed fields the system wants in every request
     "title": "{severity} alert at {camera}",
     "cooldown_sec": 600,
+    "confirm_wait_sec": 0,             # above 0: a request waits this long for a second HIGH look of the camera
     "resend_every_sec": 300,           # a request that was not taken is sent again this often ...
     "resend_hours": 24,                # ... for this long after the alert
     "clip_wait_sec": 45,               # how long to wait for the video clip before sending without it
@@ -95,6 +101,11 @@ RETRY_DELAYS = (5, 20, 60)
 HTTP_TIMEOUT_SEC = 30
 UPLOAD_TIMEOUT_SEC = (10, 120)         # to connect, to answer: a server that is away must not hold up the request
 REFUSED_FOR_GOOD = (400, 413, 422)     # the request itself is not accepted; sending it again cannot help
+# A request that went out and got no answer may or may not have been raised. Sending it again
+# without limit could raise the same ticket many times; never sending it again could lose it.
+# So it is sent UNANSWERED_TRIES times in all, the later ones by the resend pass, then given up.
+NO_ANSWER = -1
+UNANSWERED_TRIES = 2
 
 
 class LoginError(RuntimeError):
@@ -115,7 +126,8 @@ class ServiceRequestNotifier:
         self.config_path = Path(config_path)
         self.log_path = Path(log_path)
         self.pending_path = self.log_path.with_name("service_requests_pending.json")
-        self._sending: set = set()                             # ids of alerts being sent right now
+        self._sending: set = set()                             # ids of alerts being sent, or waiting for a second look
+        self._held: Dict[str, Dict[str, Any]] = {}             # camera -> its alert that waits for a second look
         self._env = env_get
         self._last_sent: Dict[str, float] = {}
         self._sent_incidents: Dict[str, float] = {}
@@ -183,43 +195,119 @@ class ServiceRequestNotifier:
             if self.config_problem(cfg) is not None:
                 return False
             now = time.time()
+            cam = str(alert.get("cam") or "")
+            if cam in self._held:
+                return self._second_look(cam, alert, cfg, now)
             if not self.should_send(alert, cfg, now):
                 return False
             pictures = self.spaced(frames or [], alert.get("labels") or [], int(cfg.get("pictures") or 1))
             if len(pictures) > 1:
                 alert = dict(alert, pictures=pictures)
-            self._last_sent[str(alert.get("cam") or "")] = now
-            if alert.get("incident_id"):
-                self._sent_incidents[alert["incident_id"]] = now
-            for key in [k for k, t in self._sent_incidents.items() if now - t > 24 * 3600]:
-                del self._sent_incidents[key]
-            task = asyncio.get_running_loop().create_task(self._run(alert, cfg, clip_task))
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
+            wait = float(cfg.get("confirm_wait_sec") or 0)
+            if wait > 0:
+                self._hold(cam, alert, clip_task, cfg, wait)
+                return True
+            self._mark_sent(alert, now)
+            self._start(alert, cfg, clip_task)
             return True
         except Exception as e:
             print(f"[ServiceRequest] ⚠️ notify failed: {type(e).__name__}: {e}")
             return False
 
+    def _mark_sent(self, alert: dict, now: float, also: Optional[dict] = None) -> None:
+        self._last_sent[str(alert.get("cam") or "")] = now
+        for one in (alert, also):
+            if one and one.get("incident_id"):
+                self._sent_incidents[one["incident_id"]] = now
+        for key in [k for k, t in self._sent_incidents.items() if now - t > 24 * 3600]:
+            del self._sent_incidents[key]
+
+    def _start(self, alert: dict, cfg: Dict[str, Any], clip_task: Optional[asyncio.Task]) -> None:
+        task = asyncio.get_running_loop().create_task(self._run(alert, cfg, clip_task))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    # ── Waiting for a second look (confirm_wait_sec) ─────────────────
+
+    def _hold(self, cam: str, alert: dict, clip_task: Optional[asyncio.Task], cfg: Dict[str, Any], wait: float) -> None:
+        """The first HIGH look of a camera: its request waits for the next look, and is on disk meanwhile."""
+        key = str(alert.get("id"))
+        timer = asyncio.get_running_loop().create_task(self._release_later(cam, key, wait))
+        self._tasks.add(timer)
+        timer.add_done_callback(self._tasks.discard)
+        self._held[cam] = {"alert": alert, "clip_task": clip_task, "key": key, "timer": timer}
+        self._sending.add(key)                  # the resend pass leaves it alone while it waits
+        self._keep(alert, None, cfg)            # a restart in these seconds must not lose it
+        print(f"[ServiceRequest] ⏸ {alert.get('severity')} alert for {cam}: the request waits up to {wait:g} s for a second look")
+
+    def _second_look(self, cam: str, alert: dict, cfg: Dict[str, Any], now: float) -> bool:
+        """A later look of a camera whose request is waiting. True when it raised the request."""
+        held = self._held[cam]
+        first = held["alert"]
+        severity = str(alert.get("severity") or "").upper()
+        if (severity in cfg["severities"] or severity == "EXTREME") and str(alert.get("activity") or "") != "MANUAL_TEST":
+            gap = max(0.0, float(alert.get("ts") or now) - float(first.get("ts") or now))
+            seen = re.sub(r"\s+", " ", str(alert.get("observation") or "")).strip()
+            self._release(cam, cfg, now, f"Second check {gap:.0f} s later: {seen}" if seen else "", alert)
+            return True
+        if severity in ("LOW", "MEDIUM") and alert.get("is_followup") and alert.get("incident_id") == first.get("incident_id"):
+            self._held.pop(cam, None)
+            held["timer"].cancel()
+            self._sending.discard(held["key"])
+            self._forget(held["key"])
+            print(f"[ServiceRequest] ⏹ No request for {cam}: the re-check of the {first.get('severity')} alert "
+                  f"{first.get('id')} said {alert.get('severity')}")
+        return False
+
+    def _release(self, cam: str, cfg: Dict[str, Any], now: float, second_check: str, second: Optional[dict] = None) -> None:
+        held = self._held.pop(cam, None)
+        if held is None:
+            return
+        if held["timer"] is not asyncio.current_task():
+            held["timer"].cancel()
+        first = dict(held["alert"], second_check=second_check) if second_check else held["alert"]
+        self._mark_sent(first, now, second)
+        self._start(first, cfg, held["clip_task"])
+
+    async def _release_later(self, cam: str, key: str, wait: float) -> None:
+        await asyncio.sleep(wait)
+        held = self._held.get(cam)
+        if held is None or held["key"] != key:
+            return
+        cfg = self.load_config()
+        if self.config_problem(cfg) is not None:
+            # Switched off, or the settings file is unreadable just now. Not raised here, but it
+            # stays in the pending file like any kept request, so an unreadable file loses nothing.
+            self._held.pop(cam, None)
+            self._sending.discard(key)
+            return
+        print(f"[ServiceRequest] ⚠️ No second look at {cam} within {wait:g} s: the request is raised anyway")
+        self._release(cam, cfg, time.time(), "The second check did not arrive.")
+
     async def _run(self, alert: dict, cfg: Dict[str, Any], clip_task: Optional[asyncio.Task]) -> None:
-        clip_path = None
-        if clip_task is not None and cfg.get("send_video", True):
-            try:
-                info = await asyncio.wait_for(asyncio.shield(clip_task), timeout=float(cfg.get("clip_wait_sec") or 45))
-                clip_path = (info or {}).get("path")
-            except Exception as e:
-                print(f"[ServiceRequest] ⚠️ No clip for {alert.get('cam')} ({type(e).__name__}); sending without video")
         key = str(alert.get("id"))
         self._sending.add(key)
-        self._keep(alert, clip_path, cfg)
         try:
+            clip_path = None
+            if clip_task is not None and cfg.get("send_video", True):
+                try:
+                    info = await asyncio.wait_for(asyncio.shield(clip_task), timeout=float(cfg.get("clip_wait_sec") or 45))
+                    clip_path = (info or {}).get("path")
+                except asyncio.CancelledError:
+                    if asyncio.current_task().cancelling():      # this request itself is being stopped
+                        raise
+                    print(f"[ServiceRequest] ⚠️ The clip for {alert.get('cam')} was cancelled; sending without video")
+                except Exception as e:
+                    print(f"[ServiceRequest] ⚠️ No clip for {alert.get('cam')} ({type(e).__name__}); sending without video")
+            self._keep(alert, clip_path, cfg)
             result = await asyncio.to_thread(self.submit, alert, cfg, clip_path)
-            final = result.get("sent") or result.get("status") in REFUSED_FOR_GOOD
+            final = self._final(key, result)
             if final:
                 self._forget(key)
             if not result.get("sent"):
-                self._log_failure(alert, f"HTTP {result.get('status')}: {str(result.get('response'))[:300]}",
-                                  "" if final else f" It is kept and sent again for {float(cfg['resend_hours']):g} hours.")
+                then = "" if final else (" It is sent once more." if result.get("status") == NO_ANSWER
+                                         else f" It is kept and sent again for {float(cfg['resend_hours']):g} hours.")
+                self._log_failure(alert, f"HTTP {result.get('status')}: {str(result.get('response'))[:300]}", then)
         except Exception as e:
             print(f"[ServiceRequest] ❌ Request for {alert.get('cam')} failed: {type(e).__name__}: {e}")
             self._log_failure(alert, f"{type(e).__name__}: {e}")
@@ -251,25 +339,47 @@ class ServiceRequestNotifier:
             print(f"[ServiceRequest] ⚠️ Could not write {self.pending_path.name}: {type(e).__name__}: {e}")
 
     def _keep(self, alert: dict, clip_path: Optional[str], cfg: Dict[str, Any]) -> None:
-        fields = ("id", "event_id", "incident_id", "cam", "severity", "ts", "timestamp", "observation", "thumbnail_b64")
+        fields = ("id", "event_id", "incident_id", "cam", "severity", "ts", "timestamp", "observation", "second_check",
+                  "thumbnail_b64")
         kept = {k: alert[k] for k in fields if isinstance(alert.get(k), (str, int, float))}
         if isinstance(alert.get("pictures"), list):
             kept["pictures"] = alert["pictures"]
         until = float(alert.get("ts") or time.time()) + float(cfg["resend_hours"]) * 3600
-        self._write_pending(self._pending() + [{"alert": kept, "clip_path": str(clip_path) if clip_path else None, "until": until}])
+        others = [x for x in self._pending() if str(x["alert"].get("id")) != str(alert.get("id"))]      # one entry per alert
+        self._write_pending(others + [{"alert": kept, "clip_path": str(clip_path) if clip_path else None, "until": until}])
+
+    def _final(self, key: str, result: Dict[str, Any]) -> bool:
+        """True when a request is finished with: raised, refused as such, or unanswered for the last allowed time."""
+        if result.get("sent") or result.get("status") in REFUSED_FOR_GOOD:
+            return True
+        return result.get("status") == NO_ANSWER and self._unanswered(key) >= UNANSWERED_TRIES
+
+    def _unanswered(self, key: str) -> int:
+        """Notes on the kept request that it went out once more without an answer; returns how often by now."""
+        items, count = self._pending(), 1
+        for item in items:
+            if str(item["alert"].get("id")) == key:
+                count = item["unanswered"] = int(item.get("unanswered") or 0) + 1
+        self._write_pending(items)
+        return count
 
     def _forget(self, key: str) -> None:
         self._write_pending([x for x in self._pending() if str(x["alert"].get("id")) != key])
 
     async def resend_pending(self) -> int:
-        """One pass over the kept requests, oldest first. Stops at the first one the system does not take."""
+        """
+        One pass over the kept requests, oldest first. It stops when the system is away, busy or
+        silent (not reached, 429, 5xx, no answer); a request refused for itself (another 4xx)
+        stays for the next pass and the ones behind it are still tried.
+        """
         cfg = self.load_config()
         if self.config_problem(cfg) is not None:
             return 0
         sent = 0
         for item in self._pending():
             alert, key = item["alert"], str(item["alert"].get("id"))
-            if key in self._sending:
+            # Being sent or waiting for its second look, or taken by the system since this pass began.
+            if key in self._sending or not any(str(x["alert"].get("id")) == key for x in self._pending()):
                 continue
             if time.time() > float(item.get("until") or 0):
                 self._forget(key)
@@ -277,12 +387,14 @@ class ServiceRequestNotifier:
                 continue
             result = await asyncio.to_thread(self.submit, alert, dict(cfg, retry_now=False), item.get("clip_path"),
                                              record_failure=False)
-            if result.get("sent") or result.get("status") in REFUSED_FOR_GOOD:
+            status = result.get("status") or 0
+            final = self._final(key, result)
+            if final:
                 self._forget(key)
                 sent += bool(result.get("sent"))
                 if not result.get("sent"):
-                    self._log_failure(alert, f"HTTP {result.get('status')}: {str(result.get('response'))[:300]}")
-            else:
+                    self._log_failure(alert, f"HTTP {status}: {str(result.get('response'))[:300]}")
+            if status == NO_ANSWER or (not final and (status == 429 or not 400 <= status < 500)):
                 break
         return sent
 
@@ -337,6 +449,8 @@ class ServiceRequestNotifier:
         severity = str(alert.get("severity") or "").upper()
         when = str(alert.get("timestamp") or time.strftime("%Y-%m-%d %H:%M:%S"))
         observation = re.sub(r"\s+", " ", str(alert.get("observation") or "")).strip() or "No description"
+        if alert.get("second_check"):
+            observation = f"{observation} {alert['second_check']}"
         title = str(cfg["title"]).format(severity=severity, camera=cam, time=when[-8:])
         return {
             **(cfg.get("request_fields") or {}),
@@ -439,8 +553,11 @@ class ServiceRequestNotifier:
             if self._token and self._token_for == wanted and self._token != rejected:
                 return self._token
             self._token = ""
-            resp = requests.post(cfg["login_url"], json={"username": user, "pass": password, "EntCode": enterprise},
-                                 timeout=HTTP_TIMEOUT_SEC)
+            try:
+                resp = requests.post(cfg["login_url"], json={"username": user, "pass": password, "EntCode": enterprise},
+                                     timeout=HTTP_TIMEOUT_SEC)
+            except requests.RequestException as e:          # told apart from an unanswered request below
+                raise LoginError(f"login: network error ({type(e).__name__})", retry=True)
             try:
                 reply = resp.json()
             except ValueError:
@@ -583,7 +700,9 @@ class ServiceRequestNotifier:
               picture: Optional[Tuple[str, str, bytes, str]] = None) -> Tuple[bool, int, str]:
         """
         multipart/form-data with the field ServeReqData and, when given, the picture file as
-        (field, file name, bytes, content type). Network errors and 5xx are retried.
+        (field, file name, bytes, content type). Errors before the request is out, and 429/5xx
+        answers, are retried at once. A request that went out and got no answer is not: the
+        system may have raised it (see UNANSWERED_TRIES).
         """
         import requests
         body = json.dumps(payload, ensure_ascii=False)
@@ -598,6 +717,9 @@ class ServiceRequestNotifier:
                 resp = self._send(cfg, cfg["url"], files=files, timeout=HTTP_TIMEOUT_SEC)
                 status, text = resp.status_code, resp.text[:1000]
             except requests.RequestException as e:
+                if self._went_out(e):
+                    status, text = NO_ANSWER, f"no answer after the request went out ({type(e).__name__}); the system may have raised it"
+                    break
                 status, text = 0, f"network error ({type(e).__name__})"
                 continue
             except LoginError as e:
@@ -608,6 +730,20 @@ class ServiceRequestNotifier:
             if status < 500 and status != 429:
                 break
         return 200 <= status < 300, status, text
+
+    @staticmethod
+    def _went_out(error: Exception) -> bool:
+        """
+        True when the request may have reached the system: no answer in time, or the connection
+        broke after it was open. False when it never got there (not resolved, refused, connect
+        timeout), which is safe to try again at once.
+        """
+        import requests
+        from urllib3.exceptions import ProtocolError, ReadTimeoutError
+        if isinstance(error, (requests.ReadTimeout, requests.exceptions.ChunkedEncodingError)):
+            return True
+        return (isinstance(error, requests.ConnectionError) and bool(error.args)
+                and isinstance(error.args[0], (ProtocolError, ReadTimeoutError)))
 
     def _record(self, alert: dict, result: Dict[str, Any]) -> None:
         try:
