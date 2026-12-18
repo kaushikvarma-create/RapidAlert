@@ -335,8 +335,10 @@ class _EndpointShard:
                     return result
 
             except (aiohttp.ServerDisconnectedError, aiohttp.ClientConnectionError) as exc:
-                self.healthy = False
+                # Unhealthy only when every attempt failed: a single dropped connection whose
+                # retry succeeds used to take a working server out of rotation 10-40 times a day.
                 if attempt == _RETRY_COUNT - 1:
+                    self.healthy = False
                     error_tracker.capture_exception(
                         exc, component="VLMClient", camera=cam_name,
                         effect=f"Connection failure on {self.url} after {_RETRY_COUNT} attempts; routing suspended",

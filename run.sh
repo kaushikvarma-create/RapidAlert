@@ -252,6 +252,13 @@ if [[ "$AUTO_START_VLLM" == "true" ]]; then
             if [[ "$C_RUNNING" == "true" ]] && (( C_AGE < VLLM_BOOT_GRACE_SEC )); then
                 ok "Instance ${i} (${CNAME}) is still loading its model (${C_AGE}s since start) — leaving it running."
                 NEEDS_START=0
+            elif [[ "$C_RUNNING" == "true" ]]; then
+                # Running, past its load window and not answering: stuck. It is left alone, the
+                # same rule the watchdog follows (a running container is never killed or restarted
+                # unattended). Replacing it here restarted a model server on every backend
+                # restart with nobody at the machine.
+                warn "Instance ${i} (${CNAME}) is running but has not answered for ${C_AGE}s — left alone; restart it by hand."
+                NEEDS_START=0
             elif [[ "$C_RUNNING" != "missing" ]]; then
                 warn "Found dead/unresponsive container '${CNAME}' — removing it ..."
                 docker rm -f "${CNAME}" >/dev/null 2>&1 || true
