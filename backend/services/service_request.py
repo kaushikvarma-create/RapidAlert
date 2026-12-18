@@ -74,6 +74,7 @@ DEFAULTS: Dict[str, Any] = {
     "media_bucket": "",                # S3 bucket to upload to directly; used when .env has a key pair
     "media_bucket_region": "us-east-1",
     "login_url": "",                   # the login endpoint; empty = the system needs no login
+    "lookup_url": "",                  # the system's list of requests, asked before an unanswered one is sent again
     "login_enterprise_code": "",       # EntCode of the login, where it is not enterprise_code
     "enterprise_code": "",
     "property_id": "",
@@ -101,9 +102,11 @@ RETRY_DELAYS = (5, 20, 60)
 HTTP_TIMEOUT_SEC = 30
 UPLOAD_TIMEOUT_SEC = (10, 120)         # to connect, to answer: a server that is away must not hold up the request
 REFUSED_FOR_GOOD = (400, 413, 422)     # the request itself is not accepted; sending it again cannot help
-# A request that went out and got no answer may or may not have been raised. Sending it again
-# without limit could raise the same ticket many times; never sending it again could lose it.
-# So it is sent UNANSWERED_TRIES times in all, the later ones by the resend pass, then given up.
+# A request that went out and got no answer may or may not have been raised (on 2026-12-18 the
+# system raised one and answered more than 30 s later). Before it is sent again the resend pass
+# asks the system's own list ("lookup_url") whether it is there. Where that cannot be told, it
+# is sent UNANSWERED_TRIES times in all and then given up: sending without limit could raise
+# the same ticket many times, and never sending again could lose it.
 NO_ANSWER = -1
 UNANSWERED_TRIES = 2
 
@@ -305,7 +308,8 @@ class ServiceRequestNotifier:
             if final:
                 self._forget(key)
             if not result.get("sent"):
-                then = "" if final else (" It is sent once more." if result.get("status") == NO_ANSWER
+                then = "" if final else (" It is checked against the system's list and sent once more only if it is missing."
+                                         if result.get("status") == NO_ANSWER
                                          else f" It is kept and sent again for {float(cfg['resend_hours']):g} hours.")
                 self._log_failure(alert, f"HTTP {result.get('status')}: {str(result.get('response'))[:300]}", then)
         except Exception as e:
@@ -385,6 +389,17 @@ class ServiceRequestNotifier:
                 self._forget(key)
                 self._log_failure(alert, f"the system did not take it in {float(cfg['resend_hours']):g} hours; given up")
                 continue
+            if item.get("unanswered"):
+                # It went out once and got no answer. If the system raised it all the same, it is done.
+                found = await asyncio.to_thread(self.raised_already, cfg, alert)
+                if found:
+                    self._forget(key)
+                    sent += 1
+                    print(f"[ServiceRequest] ✅ The request for {alert.get('cam')} was raised after all ({found}); it is not sent again")
+                    self._record(alert, {"payload": self.build_payload(alert, cfg, [], []), "media": [],
+                                         "notes": ["no answer when it was sent; found in the system's list afterwards"],
+                                         "sent": True, "status": 200, "response": json.dumps({"SRId": found})})
+                    continue
             result = await asyncio.to_thread(self.submit, alert, dict(cfg, retry_now=False), item.get("clip_path"),
                                              record_failure=False)
             status = result.get("status") or 0
@@ -730,6 +745,38 @@ class ServiceRequestNotifier:
             if status < 500 and status != 429:
                 break
         return 200 <= status < 300, status, text
+
+    def raised_already(self, cfg: Dict[str, Any], alert: dict) -> Optional[str]:
+        """
+        Asks the system's list whether it holds the request of this alert: same title and same
+        time. Returns its id when it does, "" when it does not, None when that cannot be told
+        (no lookup_url, no answer, an answer that is not a list).
+        """
+        import requests
+        url = str(cfg.get("lookup_url") or "").strip()
+        if not url:
+            return None
+        try:
+            mine = self.build_payload(alert, cfg, [], [])
+            query = {"EnterpriseCode": cfg["enterprise_code"], "PropertyId": cfg["property_id"],
+                     "StartDate": mine["CDATE"] - 120000, "EndDate": mine["CDATE"] + 120000, "RequestType": "All"}
+            token = self.login(cfg) if cfg.get("login_url") else ""
+            auth = lambda t: {"Authorization": f"Bearer {t}"} if t else {}
+            resp = requests.get(url, params=query, headers=auth(token), timeout=HTTP_TIMEOUT_SEC)
+            if resp.status_code == 401 and token:
+                resp = requests.get(url, params=query, headers=auth(self.login(cfg, rejected=token)), timeout=HTTP_TIMEOUT_SEC)
+            data = resp.json() if resp.status_code == 200 else None
+            if isinstance(data, dict):
+                data = next((v for v in data.values() if isinstance(v, list)), None)
+            if not isinstance(data, list):
+                return None
+            for row in data:
+                if isinstance(row, dict) and row.get("CDATE") == mine["CDATE"] and row.get("Title") == mine["Title"]:
+                    return str(row.get("SRId") or "listed")
+            return ""
+        except Exception as e:
+            print(f"[ServiceRequest] ⚠️ Could not ask the system's list ({type(e).__name__}); treating it as unknown")
+            return None
 
     @staticmethod
     def _went_out(error: Exception) -> bool:

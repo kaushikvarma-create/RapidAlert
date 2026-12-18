@@ -5,6 +5,7 @@
   "media_bucket": "clv-vision-ai",
   "media_bucket_region": "us-east-1",
   "login_url": "https://devtest.indriyn.in/facillizencerestservice/loginUser",
+  "lookup_url": "https://devtest.indriyn.in/facillizencerestservice/GetServiceRequestTrx",
   "login_enterprise_code": "",
   "enterprise_code": "ALEKHYA",
   "property_id": "PM248",

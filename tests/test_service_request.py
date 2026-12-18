@@ -807,7 +807,7 @@ def test_unanswered_request_is_sent_once_more_and_then_given_up(tmp_path, monkey
     n = make(tmp_path)
     n._post = lambda cfg, payload, picture=None: (False, sr.NO_ANSWER, "no answer after the request went out")
     raise_alerts(n, alert(ts=time.time()))
-    assert kept(n) == ["EVT-1"] and n._pending()[0]["unanswered"] == 1 and "sent once more" in logged[0]
+    assert kept(n) == ["EVT-1"] and n._pending()[0]["unanswered"] == 1 and "sent once more only if it is missing" in logged[0]
     assert asyncio.run(n.resend_pending()) == 0 and kept(n) == []          # the second silence is the last
     assert len(logged) == 2 and len(n.posts) == 0
 
@@ -867,3 +867,54 @@ def test_cancelled_clip_does_not_stop_the_request(tmp_path):
 
     asyncio.run(run())
     assert len(n.posts) == 1 and n._sending == set()
+
+
+# ── An unanswered request is looked up before it is sent again ───────
+
+def unanswered(n, *ids):
+    import time
+    now = time.time()
+    n._write_pending([{"alert": alert(id=i, ts=now), "clip_path": None, "until": now + 900, "unanswered": 1} for i in ids])
+
+
+def test_unanswered_request_found_in_the_systems_list_is_not_sent_again(tmp_path):
+    n = make(tmp_path)
+    unanswered(n, "one")
+    n.raised_already = lambda cfg, a: "ALEK-ALR-SR1703"
+    assert asyncio.run(n.resend_pending()) == 1 and n.posts == [] and kept(n) == []
+    logged = json.loads((tmp_path / "log.jsonl").read_text().splitlines()[-1])
+    assert logged["sent"] is True and "SR1703" in logged["response"]
+
+
+@pytest.mark.parametrize("answer", ["", None])
+def test_unanswered_request_missing_from_the_list_or_not_checkable_is_sent_once_more(tmp_path, answer):
+    n = make(tmp_path)
+    unanswered(n, "one")
+    n.raised_already = lambda cfg, a: answer
+    assert asyncio.run(n.resend_pending()) == 1 and len(n.posts) == 1 and kept(n) == []
+
+
+def test_lookup_matches_title_and_time_and_tells_unknown_from_missing(tmp_path, monkeypatch):
+    import requests
+    n = ServiceRequestNotifier(tmp_path / "x.json", tmp_path / "l.jsonl", env_get=lambda name, default="": default)
+    cfg = dict(n.load_config(), enterprise_code="ALEKHYA", property_id="PM248", lookup_url="https://fm.example/list")
+    a = alert(ts=1000.0)
+    seen = {}
+    answers = {"body": [{"Title": "HIGH alert at C_BLOCK_GF", "CDATE": 1000000, "SRId": "SR-9"}], "status": 200}
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        seen.update(url=url, params=params, headers=headers)
+        return Answer(answers["status"], answers["body"])
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    assert n.raised_already(cfg, a) == "SR-9"
+    assert seen["params"]["StartDate"] < 1000000 < seen["params"]["EndDate"] and seen["headers"] == {}
+    answers["body"] = [{"Title": "HIGH alert at C_BLOCK_GF", "CDATE": 1000001}, {"Title": "Other", "CDATE": 1000000}]
+    assert n.raised_already(cfg, a) == ""                           # listed requests, none is this one
+    answers["body"] = {"data": []}
+    assert n.raised_already(cfg, a) == ""
+    answers["body"] = {"error": "x"}
+    assert n.raised_already(cfg, a) is None                         # not a list: unknown
+    answers["status"] = 500
+    assert n.raised_already(cfg, a) is None
+    assert n.raised_already(dict(cfg, lookup_url=""), a) is None    # not configured
