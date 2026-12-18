@@ -15,8 +15,9 @@ RapidAlert — service request test
   python3 scripts/service_request_test.py --send    really uploads the picture and clip and posts
                                                     the request, marked as a test in its text.
 
-Options: --camera NAME (default: the camera of the newest stored clip, else TEST_CAMERA),
+Options: --camera NAME (default: the camera of the newest stored check),
          --image FILE, --clip FILE (default: newest report picture, newest stored clip).
+With "pictures" above 1 the sample alert carries the stored frames of the newest check.
 Settings: config/service_request.json; credentials: .env. "enabled" need not be true here.
 """
 import argparse
@@ -29,8 +30,25 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from backend.core.config import DATABASE_PATH  # noqa: E402
 from backend.services.clip_service import clip_service  # noqa: E402
 from backend.services.service_request import service_request  # noqa: E402
+
+
+def recent_frames(camera=None):
+    """(camera, frames) of the newest stored check, oldest frame first: stand-ins for the frames an alert carries."""
+    import sqlite3
+    try:
+        db = sqlite3.connect(f"file:{DATABASE_PATH}?mode=ro", uri=True, timeout=10)
+        where, args = ("ts > ? AND cam = ?", [time.time() - 6 * 3600, camera]) if camera else ("ts > ?", [time.time() - 6 * 3600])
+        row = db.execute(f"SELECT event_id, cam FROM incident_frames WHERE {where} ORDER BY ts DESC LIMIT 1", args).fetchone()
+        if not row:
+            return camera, []
+        frames = db.execute("SELECT frame_data FROM incident_frames WHERE event_id = ? ORDER BY frame_idx", (row[0],)).fetchall()
+        return row[1], [base64.b64encode(f[0]).decode() for f in frames if f[0]]
+    except Exception as e:
+        print(f"(no stored frames: {type(e).__name__}: {e})")
+        return camera, []
 
 
 def main() -> int:
@@ -82,13 +100,18 @@ def main() -> int:
     clip = args.clip or (str(clip_service.video_dir / clips[0]["file"]) if clips else None)
     pictures = sorted((ROOT / "data" / "reports" / "evidence_cache").glob("*.jpg"), key=lambda p: p.stat().st_mtime)
     image = Path(args.image) if args.image else (pictures[-1] if pictures else None)
+    frame_cam, frames = recent_frames(args.camera)
     alert = {
-        "id": "TEST", "cam": args.camera or (clips[0].get("camera") if clips else None) or "TEST_CAMERA",
+        "id": "TEST", "cam": args.camera or frame_cam or (clips[0].get("camera") if clips else None) or "TEST_CAMERA",
         "severity": "HIGH", "ts": time.time(), "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
         "observation": "TEST from RapidAlert. No incident has occurred; please ignore and close.",
         "thumbnail_b64": base64.b64encode(image.read_bytes()).decode() if image and image.exists() else None,
     }
-    print(f"picture: {image or 'none'}\nclip:    {clip or 'none (no stored clip yet)'}\nendpoint: {cfg['url']}")
+    chosen = service_request.spaced(frames, [], int(cfg.get("pictures") or 1))
+    if len(chosen) > 1:
+        alert["pictures"] = chosen
+    print(f"picture: {f'{len(chosen)} of the {len(frames)} frames of the newest stored check' if len(chosen) > 1 else image or 'none'}"
+          f"\nclip:    {(clip or 'none (no stored clip yet)') if cfg.get('send_video', True) else 'not sent (send_video is off)'}\nendpoint: {cfg['url']}")
     result = service_request.submit(alert, cfg, clip, dry_run=not args.send)
     for m in result["media"]:
         print(f"  {m['kind']}: {m['filename']} -> {m.get('url', 'NOT uploaded')}")

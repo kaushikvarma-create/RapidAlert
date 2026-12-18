@@ -526,3 +526,100 @@ def test_post_carries_the_picture_as_a_second_form_field(tmp_path, monkeypatch):
     n = ServiceRequestNotifier(tmp_path / "x.json", tmp_path / "l.jsonl", env_get=lambda name, default="": default)
     assert n._post({"url": "https://fm.example/p"}, {"Title": "t"}, ("uploadimage", "C.jpeg", b"pic", "image/jpeg"))[0] is True
     assert list(seen["files"]) == ["ServeReqData", "uploadimage"] and seen["files"]["uploadimage"] == ("C.jpeg", b"pic", "image/jpeg")
+
+
+# ── Several pictures of one alert, and the video on hold ─────────────
+
+def jpeg(shade, size=(64, 36)):
+    import io
+    from PIL import Image
+    out = io.BytesIO()
+    Image.new("RGB", size, (shade, shade, shade)).save(out, "JPEG")
+    return base64.b64encode(out.getvalue()).decode()
+
+
+FRAMES = [jpeg(s) for s in (10, 60, 110, 160, 210)]
+LABELS = ["t -5.0s (Pre-incident)", "t -2.0s (Onset)", "t 0.0s (Trigger)", "t +2.4s (After)", "t +4.8s (Latest)"]
+
+
+def test_spaced_takes_first_middle_and_last():
+    pick = ServiceRequestNotifier.spaced
+    assert [p["label"] for p in pick(FRAMES, LABELS, 3)] == [LABELS[0], LABELS[2], LABELS[4]]
+    assert [p["b64"] for p in pick(FRAMES[:4], [], 3)] == [FRAMES[0], FRAMES[2], FRAMES[3]]
+    assert len(pick(FRAMES[:2], LABELS, 3)) == 2
+    assert pick(FRAMES, LABELS, 1) == [] and pick(FRAMES[:1], LABELS, 3) == [] and pick([], [], 3) == []
+
+
+def test_three_pictures_are_uploaded_linked_and_shown_on_one_sheet(tmp_path):
+    import io
+    from PIL import Image
+    n = make(tmp_path, pictures=3, picture_field="uploadimage")
+
+    async def run():
+        n.notify(alert(labels=LABELS), None, FRAMES)
+        await asyncio.gather(*list(n._tasks))
+
+    asyncio.run(run())
+    assert n.uploads == [("image", "C_BLOCK_GF_1.jpeg"), ("image", "C_BLOCK_GF_2.jpeg"), ("image", "C_BLOCK_GF_3.jpeg")]
+    assert len(n.posts[0]["ImageUrl"]) == 3 and n.posts[0]["videoUrl"] == []
+    field, name, content, ctype = n.pictures[0]
+    assert (field, name, ctype) == ("uploadimage", "C_BLOCK_GF.jpeg", "image/jpeg")
+    assert Image.open(io.BytesIO(content)).size == (128, 72)            # three 64x36 pictures and the caption corner
+
+
+def test_one_picture_as_before_without_frames_or_with_pictures_1(tmp_path):
+    n = make(tmp_path, pictures=3, picture_field="uploadimage")
+    plain = make(tmp_path, picture_field="uploadimage")
+
+    async def run():
+        n.notify(alert(), None, None)
+        plain.notify(alert(), None, FRAMES)
+        await asyncio.gather(*list(n._tasks), *list(plain._tasks))
+
+    asyncio.run(run())
+    for it in (n, plain):
+        assert it.uploads == [("image", "C_BLOCK_GF.jpeg")] and it.pictures[0][2].startswith(b"\xff\xd8pic")
+
+
+def test_sheet_is_kept_under_the_size_limit(tmp_path):
+    import io
+    import os
+    from PIL import Image
+    noisy = []
+    for _ in range(3):
+        out = io.BytesIO()
+        Image.frombytes("RGB", (320, 180), os.urandom(320 * 180 * 3)).save(out, "JPEG", quality=95)
+        noisy.append({"kind": "image", "b64": base64.b64encode(out.getvalue()).decode(), "label": "t 0.0s"})
+    n = make(tmp_path)
+    free = n.sheet(noisy, alert())
+    small = n.sheet(noisy, alert(), max_bytes=40000)
+    assert len(free) > 40000 >= len(small) and Image.open(io.BytesIO(small)).size[0] < 640
+
+
+def test_video_on_hold_is_neither_waited_for_nor_uploaded(tmp_path):
+    n = make(tmp_path, send_video=False)
+    clip = tmp_path / "c.mp4"
+    clip.write_bytes(b"v")
+    assert [p["kind"] for p in n.media_plan(alert(), n.load_config(), str(clip))] == ["image"]
+
+    async def run():
+        never = asyncio.get_running_loop().create_future()               # a clip that is never ready
+        n.notify(alert(), never)
+        await asyncio.wait_for(asyncio.gather(*list(n._tasks)), timeout=2)
+
+    asyncio.run(run())
+    assert len(n.posts) == 1 and n.posts[0]["videoUrl"] == []
+
+
+def test_pictures_stay_with_a_request_that_is_sent_again(tmp_path):
+    n = make(tmp_path, pictures=3)
+    n._post = lambda cfg, payload, picture=None: (False, 0, "network error (ConnectTimeout)")
+
+    async def run():
+        n.notify(alert(ts=4e9, labels=LABELS), None, FRAMES)
+        await asyncio.gather(*list(n._tasks))
+
+    asyncio.run(run())
+    later = make(tmp_path, pictures=3)
+    assert asyncio.run(later.resend_pending()) == 1
+    assert [u[1] for u in later.uploads] == ["C_BLOCK_GF_1.jpeg", "C_BLOCK_GF_2.jpeg", "C_BLOCK_GF_3.jpeg"]

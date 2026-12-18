@@ -16,6 +16,12 @@ For each alert of the configured severities (HIGH by default) this:
      With "picture_field" set, the picture file itself goes in the same form under that
      name: the system stores it with the request, and that copy is the one its own page shows.
 
+Pictures: with "pictures" above 1, that many of the frames the model was given are sent, spread
+evenly from the first to the last (for a motion trigger: before, at and after the trigger). Each
+is uploaded and linked in ImageUrl, and the picture in the request itself is one sheet that
+shows them side by side in time order, kept under "max_request_bytes". With "send_video" off the
+clip is neither waited for nor uploaded.
+
 Every site value (endpoints, enterprise code, property, category, the BIM identifier of each
 camera) is in config/service_request.json; nothing about the site is in this code.
 
@@ -74,6 +80,9 @@ DEFAULTS: Dict[str, Any] = {
     "bim_identifier": "",              # default BimIdentifier
     "camera_bim_identifiers": {},      # camera name -> BimIdentifier
     "picture_field": "",               # form field for the picture file in the request itself; empty = links only
+    "pictures": 1,                     # how many of the frames given to the model are sent; 1 = the one snapshot
+    "send_video": True,                # False: the clip is neither waited for nor uploaded
+    "max_request_bytes": 1000000,      # the request with its picture sheet is kept under this size
     "request_fields": {},              # further fixed fields the system wants in every request
     "title": "{severity} alert at {camera}",
     "cooldown_sec": 600,
@@ -164,8 +173,11 @@ class ServiceRequestNotifier:
         cam = str(alert.get("cam") or "")
         return not (cooldown > 0 and now - self._last_sent.get(cam, 0.0) < cooldown)
 
-    def notify(self, alert: dict, clip_task: Optional[asyncio.Task] = None) -> bool:
-        """Called for every alert. Returns True when a request was scheduled. Never raises, never waits."""
+    def notify(self, alert: dict, clip_task: Optional[asyncio.Task] = None, frames: Optional[List[str]] = None) -> bool:
+        """
+        Called for every alert, with the frames the model was given for it (base64 JPEG, in time
+        order). Returns True when a request was scheduled. Never raises, never waits.
+        """
         try:
             cfg = self.load_config()
             if self.config_problem(cfg) is not None:
@@ -173,6 +185,9 @@ class ServiceRequestNotifier:
             now = time.time()
             if not self.should_send(alert, cfg, now):
                 return False
+            pictures = self.spaced(frames or [], alert.get("labels") or [], int(cfg.get("pictures") or 1))
+            if len(pictures) > 1:
+                alert = dict(alert, pictures=pictures)
             self._last_sent[str(alert.get("cam") or "")] = now
             if alert.get("incident_id"):
                 self._sent_incidents[alert["incident_id"]] = now
@@ -188,7 +203,7 @@ class ServiceRequestNotifier:
 
     async def _run(self, alert: dict, cfg: Dict[str, Any], clip_task: Optional[asyncio.Task]) -> None:
         clip_path = None
-        if clip_task is not None:
+        if clip_task is not None and cfg.get("send_video", True):
             try:
                 info = await asyncio.wait_for(asyncio.shield(clip_task), timeout=float(cfg.get("clip_wait_sec") or 45))
                 clip_path = (info or {}).get("path")
@@ -238,6 +253,8 @@ class ServiceRequestNotifier:
     def _keep(self, alert: dict, clip_path: Optional[str], cfg: Dict[str, Any]) -> None:
         fields = ("id", "event_id", "incident_id", "cam", "severity", "ts", "timestamp", "observation", "thumbnail_b64")
         kept = {k: alert[k] for k in fields if isinstance(alert.get(k), (str, int, float))}
+        if isinstance(alert.get("pictures"), list):
+            kept["pictures"] = alert["pictures"]
         until = float(alert.get("ts") or time.time()) + float(cfg["resend_hours"]) * 3600
         self._write_pending(self._pending() + [{"alert": kept, "clip_path": str(clip_path) if clip_path else None, "until": until}])
 
@@ -291,13 +308,27 @@ class ServiceRequestNotifier:
 
     # ── Building ─────────────────────────────────────────────────────
 
+    @staticmethod
+    def spaced(frames: List[str], labels: List[str], count: int) -> List[Dict[str, str]]:
+        """`count` of the frames, spread evenly from the first to the last, each with its time label."""
+        frames = [f for f in frames if f]
+        if count <= 1 or len(frames) <= 1:
+            return []
+        if count >= len(frames):
+            chosen = list(range(len(frames)))
+        else:
+            chosen = sorted({round(i * (len(frames) - 1) / (count - 1)) for i in range(count)})
+        return [{"b64": frames[i], "label": str(labels[i]) if i < len(labels) else ""} for i in chosen]
+
     def media_plan(self, alert: dict, cfg: Dict[str, Any], clip_path: Optional[str]) -> List[Dict[str, Any]]:
         """What would be uploaded: one entry per file (media-type, file name, where the bytes come from)."""
         cam = _slug(alert.get("cam"))
         plan: List[Dict[str, Any]] = []
-        if alert.get("thumbnail_b64"):
-            plan.append({"kind": "image", "filename": f"{cam}.jpeg", "content_type": "image/jpeg", "b64": alert["thumbnail_b64"]})
-        if clip_path and Path(clip_path).exists():
+        pictures = alert.get("pictures") or ([{"b64": alert["thumbnail_b64"]}] if alert.get("thumbnail_b64") else [])
+        for i, picture in enumerate(pictures, 1):
+            plan.append({"kind": "image", "filename": f"{cam}.jpeg" if len(pictures) == 1 else f"{cam}_{i}.jpeg",
+                         "content_type": "image/jpeg", "b64": picture["b64"], "label": picture.get("label") or ""})
+        if cfg.get("send_video", True) and clip_path and Path(clip_path).exists():
             plan.append({"kind": "video", "filename": f"{cam}.mp4", "content_type": "video/mp4", "path": str(clip_path)})
         return plan
 
@@ -361,14 +392,24 @@ class ServiceRequestNotifier:
         payload = self.build_payload(alert, cfg, uploaded["image"], uploaded["video"])
         result: Dict[str, Any] = {"payload": payload, "media": media, "notes": notes}
         field = str(cfg.get("picture_field") or "")
-        image = next((item for item in plan if item["kind"] == "image"), None) if field else None
-        if image:
-            result["attached"] = f"{image['filename']} as {field}"
+        images = [item for item in plan if item["kind"] == "image"] if field else []
+        name = f"{_slug(alert.get('cam'))}.jpeg"
+        if images:
+            result["attached"] = f"{name} as {field}" + (f" ({len(images)} pictures on one sheet)" if len(images) > 1 else "")
         if dry_run:
             result["sent"] = False
             return result
 
-        picture = (field, image["filename"], self._content(image), image["content_type"]) if image else None
+        picture = None
+        if len(images) == 1:
+            picture = (field, name, self._content(images[0]), images[0]["content_type"])
+        elif images:
+            room = int(cfg.get("max_request_bytes") or 0) - len(json.dumps(payload, ensure_ascii=False).encode()) - 2000
+            try:
+                picture = (field, name, self.sheet(images, alert, room), "image/jpeg")
+            except Exception as e:              # a sheet that cannot be made must not cost the ticket its picture
+                notes.append(f"picture sheet not made ({type(e).__name__}: {str(e)[:120]}); the last picture is sent alone")
+                picture = (field, name, self._content(images[-1]), images[-1]["content_type"])
         ok, status, body = self._post(cfg, payload, picture)
         result.update(sent=ok, status=status, response=body)
         mark = "✅" if ok else "❌"
@@ -428,6 +469,56 @@ class ServiceRequestNotifier:
             token = self.login(cfg, rejected=token)
             resp = requests.post(url, headers={"Authorization": f"Bearer {token}"}, **kwargs)
         return resp
+
+    def sheet(self, images: List[Dict[str, Any]], alert: dict, max_bytes: int = 0) -> bytes:
+        """
+        One JPEG showing the pictures in time order, each numbered and labelled: two side by
+        side, three or four in a square with the camera and time in the free corner. Quality,
+        then size, is reduced until it is under max_bytes (0 = no limit).
+        """
+        import io
+        from PIL import Image, ImageDraw, ImageFont
+        frames = [Image.open(io.BytesIO(self._content(item))).convert("RGB") for item in images[:4]]
+        w, h = frames[0].size
+        cols = 2
+        rows = 1 if len(frames) <= 2 else 2
+        page = Image.new("RGB", (cols * w, rows * h), (24, 28, 32))
+        draw = ImageDraw.Draw(page)
+
+        def font(size: int):
+            try:
+                return ImageFont.truetype("DejaVuSans-Bold.ttf", size)
+            except Exception:
+                return ImageFont.load_default()
+
+        small, big = font(max(12, w // 34)), font(max(14, w // 24))
+        for i, frame in enumerate(frames):
+            x, y = (i % cols) * w, (i // cols) * h
+            page.paste(frame if frame.size == (w, h) else frame.resize((w, h)), (x, y))
+            text = f" {i + 1}  {images[i].get('label') or ''} ".rstrip() + " "
+            box = draw.textbbox((x, y), text, font=small)
+            draw.rectangle((x, y, box[2] + 4, box[3] + 6), fill=(0, 0, 0))
+            draw.text((x + 2, y + 2), text, font=small, fill=(255, 255, 255))
+        if len(frames) == 3:                    # the free corner: where and when
+            x, y, line = w + w // 12, h + h // 5, max(18, w // 18)
+            draw.text((x, y), str(alert.get("cam") or ""), font=big, fill=(255, 255, 255))
+            draw.text((x, y + line), str(alert.get("timestamp") or ""), font=small, fill=(200, 205, 210))
+            draw.text((x, y + 2 * line), "Pictures 1 to 3, in time order", font=small, fill=(200, 205, 210))
+
+        def encoded(image, quality: int) -> bytes:
+            out = io.BytesIO()
+            image.save(out, "JPEG", quality=quality)
+            return out.getvalue()
+
+        data = encoded(page, 85)
+        for quality in (75, 60, 45):
+            if not max_bytes or len(data) <= max_bytes:
+                break
+            data = encoded(page, quality)
+        while max_bytes and len(data) > max_bytes and page.width > 320:
+            page = page.resize((page.width // 2, page.height // 2))
+            data = encoded(page, 60)
+        return data
 
     @staticmethod
     def _content(item: Dict[str, Any]) -> bytes:

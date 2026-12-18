@@ -640,7 +640,7 @@ class DeadlineScheduler:
         if alert:
             # Ticket in the facility-management system (off unless config/service_request.json
             # enables it). It waits for the clip itself, in its own background task.
-            service_request.notify(alert, clip_task)
+            service_request.notify(alert, clip_task, frames_b64)
 
         # Persist to SQLite
         if self.storage:

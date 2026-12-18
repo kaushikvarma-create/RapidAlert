@@ -248,6 +248,8 @@ The module does not depend on the rest of RapidAlert (it needs only a frame buff
 * **Media:** each file is sent to `media_upload_url` as `multipart/form-data` with `file`, `enterprise-code`, `property-id` and `media-type` (`image` or `video`). The endpoint stores it in its own bucket as `<enterprise_code>/<property_id>/<media-type>/<ms>_<camera>.jpeg|mp4` and answers with the file's URL, which goes into the request. No bucket keys are needed on the Thor.
 * **Request:** `POST <url>` as `multipart/form-data` with one field, `ServeReqData`, holding the JSON `{"Title", "Description", "EnterpriseCode", "PropertyId", "Priority", "DeviceType", "Category", "BimIdentifier", "CDATE", "ImageUrl": [...], "videoUrl": [...]}`, plus the fixed `request_fields`. `CDATE` is the time of the alert in milliseconds.
 * **Picture on the system's own page:** with `picture_field` set (`uploadimage`), the picture file also goes in the request itself. The system stores that copy on the ticket's first timeline entry, which is the picture its page shows; the page does not read `ImageUrl` or `videoUrl`.
+* **Several pictures:** with `pictures` above 1 (3 here), that many of the frames the model was given are sent, spread evenly from the first to the last: for a motion trigger the moment before, the trigger and the moment after. Each is uploaded and linked in `ImageUrl`, and the picture in the request itself is one sheet showing them side by side, numbered, with the camera and time. The sheet is kept under `max_request_bytes`.
+* **Video:** with `send_video` off the clip is neither waited for nor uploaded (the clip is still made and kept on this machine).
 * **How often:** one request per incident (follow-up checks do not raise another) and at most one per camera in `cooldown_sec` (600 s).
 * **If the upload fails**, the request is still sent, without the media links. If the clip is not ready within `clip_wait_sec` (45 s), it is sent with the picture only.
 * **If the system does not answer:** the request is kept in `data/service_requests_pending.json` and sent again every `resend_every_sec` (300 s) for `resend_hours` (24 h), also after a restart. The ticket carries the time of the alert, not of the sending. Only a request the system refuses as such (HTTP 400, 413, 422) is not sent again.
@@ -269,6 +271,8 @@ Settings are in `config/service_request.json` (off by default).
 | `bim_identifier`, `camera_bim_identifiers` | `BimIdentifier`: the default, and per camera |
 | `resend_every_sec` (300), `resend_hours` (24) | how often and how long a request the system did not take is sent again |
 | `picture_field` | name of the form field that carries the picture file in the request itself; empty sends the links only |
+| `pictures` (1), `max_request_bytes` (1000000) | how many frames of the alert are sent, and the size the request with its picture sheet is kept under |
+| `send_video` (`true`) | `false` holds the video: no wait for the clip and no upload |
 | `request_fields` | further fixed fields sent in every request, such as `CurrentStatus` and `AYN`. Without a date and these, the system stores the request but does not list it |
 | `title` | `Title` template; `{severity}`, `{camera}` and `{time}` are filled in |
 
