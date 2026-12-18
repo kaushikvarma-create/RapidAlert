@@ -92,6 +92,8 @@ def main() -> int:
     result = service_request.submit(alert, cfg, clip, dry_run=not args.send)
     for m in result["media"]:
         print(f"  {m['kind']}: {m['filename']} -> {m.get('url', 'NOT uploaded')}")
+    if result.get("attached"):
+        print(f"  picture file in the request itself: {result['attached']}")
     for note in result["notes"]:
         print(f"  note: {note}")
     print("ServeReqData =")

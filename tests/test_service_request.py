@@ -20,7 +20,7 @@ def make(tmp_path, env=None, **over):
     path = tmp_path / "service_request.json"
     path.write_text(json.dumps(cfg))
     n = ServiceRequestNotifier(path, tmp_path / "log.jsonl", env_get=lambda name, default="": (env or {}).get(name, default))
-    n.uploads, n.posts = [], []
+    n.uploads, n.posts, n.pictures = [], [], []
 
     def upload(cfg, item):                     # what the media-upload endpoint answers
         n.uploads.append((item["kind"], item["filename"]))
@@ -29,8 +29,9 @@ def make(tmp_path, env=None, **over):
 
     n._upload = upload
 
-    def post(cfg, payload):
+    def post(cfg, payload, picture=None):
         n.posts.append(payload)
+        n.pictures.append(picture)
         return True, 200, '{"status":"ok"}'
 
     n._post = post
@@ -102,7 +103,7 @@ def test_a_request_that_was_not_raised_is_written_to_the_error_log(tmp_path, mon
     logged = []
     monkeypatch.setattr(sr.error_tracker, "capture_error", lambda message, **kw: logged.append((message, kw)))
     n = make(tmp_path)
-    n._post = lambda cfg, payload: (False, 0, "network error (ConnectTimeout)")
+    n._post = lambda cfg, payload, picture=None: (False, 0, "network error (ConnectTimeout)")
 
     async def run():
         n.notify(alert())
@@ -370,7 +371,7 @@ def test_request_is_kept_until_the_system_takes_it_also_after_a_restart(tmp_path
     monkeypatch.setattr(sr.error_tracker, "capture_error", lambda message, **kw: logged.append(message))
     now = sr.time.time()
     n = make(tmp_path)
-    n._post = lambda cfg, payload: (False, 0, "network error (ConnectTimeout)")
+    n._post = lambda cfg, payload, picture=None: (False, 0, "network error (ConnectTimeout)")
     clip = tmp_path / "c.mp4"
     clip.write_bytes(b"v")
 
@@ -394,7 +395,7 @@ def test_a_request_that_went_through_or_was_refused_is_not_kept(tmp_path):
     n = make(tmp_path)
     raise_alerts(n, alert())
     assert kept(n) == []
-    n._post = lambda cfg, payload: (False, 400, "bad request")
+    n._post = lambda cfg, payload, picture=None: (False, 400, "bad request")
     raise_alerts(n, alert(id="B", incident_id="INC-B", cam="GATE"))
     assert kept(n) == []
 
@@ -408,7 +409,7 @@ def test_resending_stops_at_the_first_failure_and_gives_up_in_the_end(tmp_path, 
     n._write_pending([{"alert": alert(id=i, ts=now), "clip_path": None, "until": until}
                       for i, until in (("old", now - 1), ("one", now + 900), ("two", now + 900))])
 
-    def post(cfg, payload):
+    def post(cfg, payload, picture=None):
         tried.append(cfg.get("retry_now"))
         return False, 503, "busy"
 
@@ -488,3 +489,40 @@ def test_upload_is_tried_again_when_the_server_is_busy_but_not_when_it_cannot_st
         with pytest.raises(RuntimeError, match=str(status)):
             n._upload(cfg, item)
         assert len(calls) == calls_expected
+
+
+# ── The picture file in the request itself ───────────────────────────
+
+def test_picture_file_goes_with_the_request_when_a_field_is_set_even_if_the_upload_failed(tmp_path):
+    n = make(tmp_path, picture_field="uploadimage")
+
+    def boom(cfg, item):
+        raise RuntimeError("S3 upload failed")
+
+    n._upload = boom
+    result = n.submit(alert(), n.load_config(), None)
+    field, name, content, ctype = n.pictures[0]
+    assert (field, name, ctype) == ("uploadimage", "C_BLOCK_GF.jpeg", "image/jpeg") and content.startswith(b"\xff\xd8")
+    assert n.posts[0]["ImageUrl"] == [] and result["attached"] == "C_BLOCK_GF.jpeg as uploadimage"
+
+
+def test_no_picture_file_without_a_field_or_without_a_picture(tmp_path):
+    n = make(tmp_path)
+    n.submit(alert(), n.load_config(), None)
+    with_field = make(tmp_path, picture_field="uploadimage")
+    with_field.submit(alert(thumbnail_b64=None), with_field.load_config(), None)
+    assert n.pictures == [None] and with_field.pictures == [None]
+
+
+def test_post_carries_the_picture_as_a_second_form_field(tmp_path, monkeypatch):
+    import requests
+    seen = {}
+
+    def fake_post(url, files=None, headers=None, timeout=None):
+        seen.update(files=files)
+        return Answer(200, {})
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    n = ServiceRequestNotifier(tmp_path / "x.json", tmp_path / "l.jsonl", env_get=lambda name, default="": default)
+    assert n._post({"url": "https://fm.example/p"}, {"Title": "t"}, ("uploadimage", "C.jpeg", b"pic", "image/jpeg"))[0] is True
+    assert list(seen["files"]) == ["ServeReqData", "uploadimage"] and seen["files"]["uploadimage"] == ("C.jpeg", b"pic", "image/jpeg")

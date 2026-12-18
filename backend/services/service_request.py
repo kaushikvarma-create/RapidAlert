@@ -13,6 +13,8 @@ For each alert of the configured severities (HIGH by default) this:
          {"Title", "Description", "EnterpriseCode", "PropertyId", "Priority", "DeviceType",
           "Category", "BimIdentifier", "CDATE", "ImageUrl": [...], "videoUrl": [...]}
      plus the fixed "request_fields" of the settings. CDATE is the time of the alert in ms.
+     With "picture_field" set, the picture file itself goes in the same form under that
+     name: the system stores it with the request, and that copy is the one its own page shows.
 
 Every site value (endpoints, enterprise code, property, category, the BIM identifier of each
 camera) is in config/service_request.json; nothing about the site is in this code.
@@ -71,6 +73,7 @@ DEFAULTS: Dict[str, Any] = {
     "camera_categories": {},           # camera name -> Category, where it differs
     "bim_identifier": "",              # default BimIdentifier
     "camera_bim_identifiers": {},      # camera name -> BimIdentifier
+    "picture_field": "",               # form field for the picture file in the request itself; empty = links only
     "request_fields": {},              # further fixed fields the system wants in every request
     "title": "{severity} alert at {camera}",
     "cooldown_sec": 600,
@@ -357,15 +360,20 @@ class ServiceRequestNotifier:
 
         payload = self.build_payload(alert, cfg, uploaded["image"], uploaded["video"])
         result: Dict[str, Any] = {"payload": payload, "media": media, "notes": notes}
+        field = str(cfg.get("picture_field") or "")
+        image = next((item for item in plan if item["kind"] == "image"), None) if field else None
+        if image:
+            result["attached"] = f"{image['filename']} as {field}"
         if dry_run:
             result["sent"] = False
             return result
 
-        ok, status, body = self._post(cfg, payload)
+        picture = (field, image["filename"], self._content(image), image["content_type"]) if image else None
+        ok, status, body = self._post(cfg, payload, picture)
         result.update(sent=ok, status=status, response=body)
         mark = "✅" if ok else "❌"
         print(f"[ServiceRequest] {mark} {payload['Priority']} request for {alert.get('cam')}: HTTP {status} "
-              f"| {len(uploaded['image'])} image, {len(uploaded['video'])} video | {str(body)[:160]}")
+              f"| {len(uploaded['image'])} image, {len(uploaded['video'])} video{', picture attached' if picture else ''} | {str(body)[:160]}")
         if ok or record_failure:
             self._record(alert, result)
         return result
@@ -421,6 +429,12 @@ class ServiceRequestNotifier:
             resp = requests.post(url, headers={"Authorization": f"Bearer {token}"}, **kwargs)
         return resp
 
+    @staticmethod
+    def _content(item: Dict[str, Any]) -> bytes:
+        if item.get("path"):
+            return Path(item["path"]).read_bytes()
+        return base64.b64decode(str(item["b64"]).split(",", 1)[-1])
+
     def _upload(self, cfg: Dict[str, Any], item: Dict[str, Any]) -> Dict[str, Any]:
         """
         One file to the media-upload endpoint. Returns its answer, {"url": ..., "key": ...}.
@@ -429,10 +443,7 @@ class ServiceRequestNotifier:
         without a "url", so that the request is not held up.
         """
         import requests
-        if item.get("path"):
-            content = Path(item["path"]).read_bytes()
-        else:
-            content = base64.b64decode(str(item["b64"]).split(",", 1)[-1])
+        content = self._content(item)
         keys = self.bucket_keys(cfg)
         if keys:
             return self._upload_to_bucket(cfg, item, content, keys)
@@ -477,16 +488,23 @@ class ServiceRequestNotifier:
         client.put_object(Bucket=bucket, Key=key, Body=content, ContentType=item["content_type"])
         return {"url": f"https://{bucket}.s3.{region}.amazonaws.com/{urllib.parse.quote(key, safe='')}", "key": key}
 
-    def _post(self, cfg: Dict[str, Any], payload: Dict[str, Any]) -> Tuple[bool, int, str]:
-        """multipart/form-data with the single field ServeReqData. Network errors and 5xx are retried."""
+    def _post(self, cfg: Dict[str, Any], payload: Dict[str, Any],
+              picture: Optional[Tuple[str, str, bytes, str]] = None) -> Tuple[bool, int, str]:
+        """
+        multipart/form-data with the field ServeReqData and, when given, the picture file as
+        (field, file name, bytes, content type). Network errors and 5xx are retried.
+        """
         import requests
         body = json.dumps(payload, ensure_ascii=False)
+        files: Dict[str, Any] = {"ServeReqData": (None, body)}
+        if picture:
+            files[picture[0]] = picture[1:]
         status, text = 0, "not attempted"
         for delay in self._delays(cfg):
             if delay:
                 time.sleep(delay)
             try:
-                resp = self._send(cfg, cfg["url"], files={"ServeReqData": (None, body)}, timeout=HTTP_TIMEOUT_SEC)
+                resp = self._send(cfg, cfg["url"], files=files, timeout=HTTP_TIMEOUT_SEC)
                 status, text = resp.status_code, resp.text[:1000]
             except requests.RequestException as e:
                 status, text = 0, f"network error ({type(e).__name__})"

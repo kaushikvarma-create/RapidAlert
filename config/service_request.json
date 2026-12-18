@@ -21,6 +21,7 @@
   "camera_categories": {},
   "bim_identifier": "AKH_TD_B1_Z4_001_EL_DG Set_004",
   "camera_bim_identifiers": {},
+  "picture_field": "uploadimage",
   "request_fields": {
     "CurrentStatus": "NEW",
     "AYN": "Y",
