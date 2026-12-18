@@ -126,3 +126,129 @@ def test_worker_skips_superseded_jobs_and_clears_tracking():
         assert ran == [fresh] and stale not in ran
         assert "A" not in s._inc and "A" not in s._in_flight and not s._running_jids
     asyncio.run(run())
+
+
+# ── Frames of a stopped stream, and one follow-up chain per camera ───
+
+def _checking_scheduler(monkeypatch, frame_age: float):
+    """A scheduler whose camera "A" has frames `frame_age` seconds old, a model that answers HIGH, and no outside notifier."""
+    from unittest.mock import AsyncMock
+    from backend.services import scheduler as scheduler_module
+    monkeypatch.setattr(scheduler_module, "service_request", MagicMock())     # never the real ticket sender in a test
+    clips = MagicMock()
+    clips.wants.return_value = False
+    monkeypatch.setattr(scheduler_module, "clip_service", clips)             # and no real clips
+    s = _make_scheduler()
+    s.camera_manager.get_config.return_value = [{"name": "A"}]
+    s.camera_manager.get_cam.return_value = {"name": "A"}
+    s.frame_store.get_temporal_frames.side_effect = lambda *a, **k: [("frame", time.monotonic() - frame_age)]
+    s.frame_store.encode_frames.return_value = ["b64"]
+    s.frame_store.get_snapshot_b64.return_value = None
+    s.frame_store.offset_labels.return_value = ["t 0.0s (Current)"]
+    s.vlm_pool.analyze = AsyncMock(return_value={"severity": "HIGH", "safety": "DANGER", "observation": "x"})
+    s.alert_engine.process = AsyncMock(return_value={"id": "EVT-1", "incident_id": "INC-1", "severity": "HIGH"})
+    s.broadcast_fn = None
+    return s
+
+
+def test_routine_check_skips_a_camera_whose_frames_are_old_and_looks_again_soon(monkeypatch):
+    async def run():
+        s = _checking_scheduler(monkeypatch, frame_age=120.0)
+        await s._analyze_job({"cam": "A", "is_heartbeat": True})
+        s.vlm_pool.analyze.assert_not_called()
+        s.alert_engine.process.assert_not_called()
+        due_in = s.get_cam_heartbeat_interval("A") - (time.monotonic() - s._last_analyzed["A"])
+        assert 0 < due_in <= s.PLACEHOLDER_RETRY_SEC + 1                      # eligible again in about 30 s
+
+        fresh = _checking_scheduler(monkeypatch, frame_age=0.2)
+        started = []
+
+        async def chain(**kw):
+            started.append(kw["cam_name"])
+
+        fresh._schedule_followup = chain
+        await fresh._analyze_job({"cam": "A", "is_heartbeat": True})
+        await asyncio.sleep(0)
+        fresh.vlm_pool.analyze.assert_awaited_once()
+        assert started == ["A"]
+    asyncio.run(run())
+
+
+def test_followup_is_skipped_when_no_frame_came_since_the_previous_check(monkeypatch):
+    async def run():
+        s = _checking_scheduler(monkeypatch, frame_age=60.0)
+        await _start_queue(s)
+        await s._schedule_followup("A", "INC-1", "EVT-1", 0.0, cycle=1, delay_sec=0.01)
+        s.frame_store.encode_frames.assert_not_called()
+        assert s._queue.qsize() == 0
+    asyncio.run(run())
+
+
+def test_a_second_high_look_starts_no_second_chain_while_one_is_running(monkeypatch):
+    async def run():
+        s = _checking_scheduler(monkeypatch, frame_age=0.2)
+        started = []
+
+        async def chain(**kw):
+            started.append(kw["cycle"])
+
+        s._schedule_followup = chain
+        trigger = {"cam": "A", "frames_b64": ["b64"], "thumbs_b64": [], "labels": []}
+        await s._analyze_job(dict(trigger))
+        await asyncio.sleep(0)
+        assert started == [1]
+        s._chain_until["A"] = time.monotonic() + 50          # what the running chain sets at each cycle
+        await s._analyze_job(dict(trigger))
+        await asyncio.sleep(0)
+        assert started == [1]                                 # stored and alerted, but no second chain
+        s._chain_until["A"] = time.monotonic() - 1           # the chain ended, or its marker ran out
+        await s._analyze_job(dict(trigger))
+        await asyncio.sleep(0)
+        assert started == [1, 1]
+    asyncio.run(run())
+
+
+def test_chain_marker_is_set_by_a_followup_and_expires_by_itself(monkeypatch):
+    async def run():
+        s = _checking_scheduler(monkeypatch, frame_age=60.0)
+        await _start_queue(s)
+        await s._schedule_followup("A", "INC-1", "EVT-1", 0.0, cycle=1, delay_sec=0.01)
+        left = s._chain_until["A"] - time.monotonic()
+        assert 0 < left <= 0.01 + s.CHAIN_GRACE_SEC
+    asyncio.run(run())
+
+
+def test_followup_with_fresh_frames_is_queued(monkeypatch):
+    async def run():
+        s = _checking_scheduler(monkeypatch, frame_age=0.0)
+        await _start_queue(s)
+        await s._schedule_followup("A", "INC-1", "EVT-1", 0.0, cycle=1, delay_sec=0.05)
+        assert s._queue.qsize() == 1
+        _, _, job = await s._queue.get()
+        assert job["is_followup"] and job["incident_id"] == "INC-1" and job["frames_b64"] == ["b64"]
+    asyncio.run(run())
+
+
+def test_chain_marker_is_cleared_when_the_chain_ends(monkeypatch):
+    from unittest.mock import AsyncMock
+    recheck = {"cam": "A", "is_followup": True, "frames_b64": ["b64"], "thumbs_b64": [], "labels": [],
+               "incident_id": "INC-1", "parent_id": "EVT-1", "cycle": 1}
+
+    async def run():
+        s = _checking_scheduler(monkeypatch, frame_age=0.2)
+        s.vlm_pool.analyze = AsyncMock(return_value={"severity": "LOW", "safety": "OK", "observation": "calm"})
+        s._chain_until["A"] = time.monotonic() + 50
+        await s._analyze_job(dict(recheck))                  # the scene resolved
+        assert "A" not in s._chain_until
+
+        s = _checking_scheduler(monkeypatch, frame_age=0.2)  # still HIGH, but only one re-check is configured
+        s.persistent_followup = False
+        s._chain_until["A"] = time.monotonic() + 50
+        await s._analyze_job(dict(recheck))
+        assert "A" not in s._chain_until
+
+        s = _checking_scheduler(monkeypatch, frame_age=0.2)  # still HIGH at the last cycle
+        s._chain_until["A"] = time.monotonic() + 50
+        await s._analyze_job(dict(recheck, cycle=s.followup_max_cycles))
+        assert "A" not in s._chain_until
+    asyncio.run(run())

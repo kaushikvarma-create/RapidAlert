@@ -65,6 +65,8 @@ class DeadlineScheduler:
     QUEUE_CAP_PER_WORKER = QUEUE_CAP_PER_WORKER
     TRIGGER_RESERVED_SLOTS = TRIGGER_RESERVED_SLOTS
     PLACEHOLDER_RETRY_SEC = 30.0   # re-check a camera this soon after a warmup/unavailable reply
+    STALE_FRAME_SEC = 30.0         # a newest frame older than this is not "now": the stream has stopped
+    CHAIN_GRACE_SEC = 90.0         # a follow-up chain counts as running this long past its next check
 
     def __init__(
         self,
@@ -117,6 +119,7 @@ class DeadlineScheduler:
         self.incident_frames_max_sets: int = 100000
         self.incident_frames_max_gb: float = 11.5
         self._followup_tasks: set[asyncio.Task] = set()
+        self._chain_until: dict[str, float] = {}   # cam -> monotonic time until which its follow-up chain is running
 
     def get_cam_heartbeat_interval(self, cam_name: str) -> float:
         """Returns the mandatory analysis interval in seconds for the given camera."""
@@ -498,6 +501,13 @@ class DeadlineScheduler:
             selected = self.frame_store.get_temporal_frames(cam_name, count=4, span_sec=10.0)
             raw_frames = [frame for frame, _ in selected]
             mono_ts = [ts for _, ts in selected]
+            # A camera whose stream has stopped still holds its last frames. Checking those would
+            # store an old picture as the current scene (and has raised HIGH alerts hours late).
+            # Skip it and look again soon, the same way as for a model placeholder below.
+            if mono_ts and time.monotonic() - mono_ts[-1] > self.STALE_FRAME_SEC:
+                self._last_analyzed[cam_name] = time.monotonic() - max(
+                    0.0, self.get_cam_heartbeat_interval(cam_name) - self.PLACEHOLDER_RETRY_SEC)
+                return
             clip_center_mono = mono_ts[-1] if mono_ts else None
             frames_b64 = self.frame_store.encode_frames(raw_frames, max_w=_cfg.vlm_frame_width, quality=_cfg.vlm_frame_quality)
             thumbs_b64 = self.frame_store.encode_frames(raw_frames, max_w=TEMPORAL_THUMB_WIDTH, quality=TEMPORAL_THUMB_QUALITY)
@@ -695,9 +705,13 @@ class DeadlineScheduler:
         )
 
         # 1. If this was an initial trigger event (or a heartbeat that found a HIGH severity issue), schedule follow-up cycle 1!
-        if not is_followup and alert and is_elevated:
+        #    One chain per camera at a time: while a chain is already re-checking this camera, a
+        #    further HIGH look of the same lasting scene is stored and shown but starts no second chain.
+        if not is_followup and alert and is_elevated and time.monotonic() >= self._chain_until.get(cam_name, 0.0):
             evt_id = alert["id"]
             inc_id = alert.get("incident_id")
+            # Set here as well as in the chain itself, so two looks finishing together cannot both start one.
+            self._chain_until[cam_name] = time.monotonic() + self.followup_interval_sec + self.CHAIN_GRACE_SEC
             fu_task = asyncio.create_task(
                 self._schedule_followup(
                     cam_name=cam_name,
@@ -736,6 +750,7 @@ class DeadlineScheduler:
                     f"({current_safety}). Next follow-up #{next_cycle} scheduled in {self.followup_interval_sec:.1f}s."
                 )
             elif not is_elevated:
+                self._chain_until.pop(cam_name, None)
                 print(
                     f"[Scheduler] ✅ Scene resolved on {cam_name}: severity dropped to {current_sev} "
                     f"({current_safety}). Persistent follow-up concluded."
@@ -750,6 +765,7 @@ class DeadlineScheduler:
                         "severity": current_sev,
                     })
             elif cycle >= self.followup_max_cycles:
+                self._chain_until.pop(cam_name, None)
                 print(
                     f"[Scheduler] 🛑 Persistent follow-up reached max cycles ({self.followup_max_cycles}) "
                     f"for {cam_name}."
@@ -763,6 +779,9 @@ class DeadlineScheduler:
                         "resolved": False,
                         "severity": current_sev,
                     })
+
+        elif is_followup:
+            self._chain_until.pop(cam_name, None)      # one re-check only: the chain ends here
 
         # Broadcast single Cosmos 8B result, thumbnails, drift score and incident flag to dashboard
         if self.broadcast_fn:
@@ -795,6 +814,9 @@ class DeadlineScheduler:
         """Schedules a high-priority follow-up temporal evaluation."""
         if delay_sec is None:
             delay_sec = self.followup_interval_sec
+        # Marks the chain as running. It expires by itself, so a chain that ends abnormally (no
+        # frames, no model answer, an error) cannot leave the camera without follow-ups.
+        self._chain_until[cam_name] = time.monotonic() + delay_sec + self.CHAIN_GRACE_SEC
         try:
             print(f"[Scheduler] ⏳ Scheduled follow-up #{cycle} for {cam_name} (Parent: {parent_id}) in {delay_sec:.1f}s...")
             if self.broadcast_fn:
@@ -816,6 +838,11 @@ class DeadlineScheduler:
             selected = self.frame_store.get_temporal_frames(cam_name, count=4, span_sec=delay_sec)
             raw_frames = [frame for frame, _ in selected]
             mono_ts = [ts for _, ts in selected]
+            if mono_ts and time.monotonic() - mono_ts[-1] > delay_sec:
+                # No frame since the previous check: the stream has stopped, and a re-check of the
+                # same old frames would only repeat that check's verdict.
+                print(f"[Scheduler] ⏭ Follow-up #{cycle} for {cam_name} skipped: no new frame since the previous check")
+                return
             frames_b64 = self.frame_store.encode_frames(raw_frames, max_w=_cfg.vlm_frame_width, quality=_cfg.vlm_frame_quality)
             thumbs_b64 = self.frame_store.encode_frames(raw_frames, max_w=TEMPORAL_THUMB_WIDTH, quality=TEMPORAL_THUMB_QUALITY)
             frame_timestamps = [time.time() + (ts - time.monotonic()) for ts in mono_ts]
