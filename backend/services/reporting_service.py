@@ -864,7 +864,9 @@ class ReportingService:
 
         stats = {
             "total_analyses": len(analyses_rows),
-            "high_count": len(high_events),
+            # Incidents, not rows: an incident that stays HIGH is re-checked up to 6 times, and each
+            # re-check was counted as one more high-severity event (64 reported where there were 10).
+            "high_count": len({e["incident_id"] or e["id"] for e in high_events}),
             "med_count": len(med_events),
             "peak_workers": max(peak_by_cam.values()) if peak_by_cam else 0,
             "motion_events": sum(motion_counts.values()),
@@ -1024,6 +1026,36 @@ class ReportingService:
 
     # ── Email Transport (Gmail SMTP) ───────────────────────────
 
+    MAIL_RETRY_WAITS = (30, 60, 120)     # seconds between tries when the mail server cannot be reached
+
+    def _smtp_deliver(self, msg: EmailMessage, sender_email: str, sender_password: str) -> None:
+        """
+        Hands the mail to the mail server. A network fault (no name resolution, no route, a
+        dropped connection) before the message is handed over is tried again after each of
+        MAIL_RETRY_WAITS: one failed try used to mean the report was never mailed at all. Not
+        tried again: a refusal by the server (wrong password, a rejected address), since a repeat
+        cannot change it, and a fault once the message is being handed over, since the server may
+        already have it and a repeat would mail the report twice.
+        """
+        for wait in (*self.MAIL_RETRY_WAITS, None):
+            handing_over = False
+            try:
+                with smtplib.SMTP("smtp.gmail.com", 587, timeout=30) as smtp:
+                    smtp.ehlo()
+                    smtp.starttls()
+                    smtp.ehlo()
+                    smtp.login(sender_email, sender_password)
+                    handing_over = True
+                    smtp.send_message(msg)
+                return
+            except OSError as exc:              # smtplib's own errors are OSErrors too
+                refused = isinstance(exc, smtplib.SMTPException) and not isinstance(
+                    exc, (smtplib.SMTPServerDisconnected, smtplib.SMTPConnectError))
+                if refused or handing_over or wait is None:
+                    raise
+                print(f"[ReportService] ⚠️ Mail server not reached ({type(exc).__name__}: {exc}); trying again in {wait}s")
+                time.sleep(wait)
+
     def _send_email_smtp(
         self,
         pdf_path: Path,
@@ -1180,12 +1212,7 @@ class ReportingService:
                 filename=pdf_path.name,
             )
 
-            with smtplib.SMTP("smtp.gmail.com", 587, timeout=30) as smtp:
-                smtp.ehlo()
-                smtp.starttls()
-                smtp.ehlo()
-                smtp.login(sender_email, sender_password)
-                smtp.send_message(msg)
+            self._smtp_deliver(msg, sender_email, sender_password)
 
             print(f"[ReportService] 📧 Email successfully dispatched to: {recipients}")
             return "SENT", None
