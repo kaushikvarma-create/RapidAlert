@@ -2195,7 +2195,7 @@ const App = {
       btn.textContent = '⏳ Probing...';
     }
     try {
-      const res = await fetch('/api/vlm/probe', { method: 'POST' });
+      const res = await this._authFetch('/api/vlm/probe', { method: 'POST' });
       if (res.ok) {
         const data = await res.json();
         this._showToast('⚡ Live vLLM shard latency probe complete', 'ok');
@@ -3124,7 +3124,7 @@ const App = {
     }
 
     try {
-      const res = await fetch('/api/network/wifi/scan');
+      const res = await this._authFetch('/api/network/wifi/scan');
       const data = await res.json();
       if (res.ok && data.networks) {
         this._renderWifiList(data.networks);
@@ -5489,7 +5489,7 @@ const App = {
 
   async _fetchReportingStats() {
     try {
-      const res = await fetch('/api/reports/stats');
+      const res = await this._authFetch('/api/reports/stats');   // the mail addresses only with a token
       if (res.ok) {
         const d = await res.json();
         
@@ -5557,7 +5557,7 @@ const App = {
     this._showToast('📑 Compiling executive shift report & dispatching email...', 'info');
 
     try {
-      const res = await fetch('/api/reports/generate', {
+      const res = await this._authFetch('/api/reports/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ shift_type: 'AUTO', send_email: true })

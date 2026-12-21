@@ -96,6 +96,16 @@ def _no_password() -> str:
     return ""
 
 
+def check_text(text: str) -> Tuple[Optional[SystemConfig], Optional[str]]:
+    """What the store makes of a settings file's text: (settings, None) when it would be used, (None, why
+    not) when it would be refused. Reads nothing else (not .env) and writes nothing; for the
+    `config get`, `config validate` and `doctor` commands of backend/cli."""
+    data, why = _parse(text)
+    if data is None:
+        return None, why
+    return _validate(data, _no_password)
+
+
 def read_fresh(config_path: Optional[Path] = None) -> Dict[str, Any]:
     """The settings file as written (a plain dict, every key), read from disk now. A file that cannot be
     used gives its last good copy instead, and {} when there is none; a missing file gives {}. Writes

@@ -95,7 +95,8 @@ from backend.scanner import Login as ScanLogin, ScanService, ScannerDeps, build_
 from backend.scanner.api import add_scanned_cameras, known_cameras as scanner_known_cameras
 from backend.app import lifecycle
 from backend.app.container import build_services
-from backend.app.lifecycle import ShutdownState
+from backend.app.lifecycle import PRODUCTION, ShutdownState
+from backend.app import readiness
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -130,6 +131,24 @@ async def require_admin(
     return username
 
 
+def _request_token(credentials: Optional[HTTPAuthorizationCredentials], request: Optional[Request]) -> Optional[str]:
+    """The session token of a request, found as require_admin finds it."""
+    if credentials:
+        return credentials.credentials
+    if request is not None and "authorization" in request.headers:
+        hdr = request.headers.get("authorization", "")
+        return hdr[7:] if hdr.startswith("Bearer ") else None
+    if request is not None and "x-admin-token" in request.headers:
+        return request.headers.get("x-admin-token")
+    return None
+
+
+def _is_admin(credentials: Optional[HTTPAuthorizationCredentials], request: Optional[Request]) -> bool:
+    """For an open route that shows more to a signed-in administrator; never refuses."""
+    token = _request_token(credentials, request)
+    return bool(token and auth_service.validate_session(token))
+
+
 def _diag_cameras_online() -> str:
     cams = [c["name"] for c in camera_manager.get_config() if c.get("enabled", True) and c.get("name")]
     live = [c for c in cams if (lambda age: age is not None and age < 30)(frame_store.get_frame_age(c))]
@@ -148,6 +167,13 @@ CHECK_OVERDUE_FACTOR = 3.0        # a camera sending video is overdue after this
 CHECK_OVERDUE_MIN_EXTRA_SEC = 600.0   # ...and at least this long past one interval
 
 
+def _seconds_since_check(live: list, now: float) -> dict:
+    """Seconds since each camera's newest routine check. A camera never checked since the start counts
+    from the start (and the start itself is not a stall). Read by _app_state and GET /api/health/ready."""
+    last = scheduler._last_analyzed
+    return {c: now - max(last.get(c, 0.0), _APP_STARTED_MONO) for c in live}
+
+
 def _app_state() -> dict:
     """
     The application in a dozen numbers: cameras sending video, queue, model containers, and
@@ -161,9 +187,7 @@ def _app_state() -> dict:
     now = time.monotonic()
     intervals = scheduler._heartbeat_intervals()
     default_hb = float(scheduler.default_heartbeat_sec)
-    last = scheduler._last_analyzed
-    # A camera never checked since the start counts from the start (and the start itself is not a stall).
-    age = {c: now - max(last.get(c, 0.0), _APP_STARTED_MONO) for c in live}
+    age = _seconds_since_check(live, now)
     limit = {c: max(CHECK_OVERDUE_FACTOR * intervals.get(c, default_hb),
                     intervals.get(c, default_hb) + CHECK_OVERDUE_MIN_EXTRA_SEC) for c in live}
     overdue = sorted(c for c in live if age[c] > limit[c])
@@ -336,11 +360,16 @@ async def _config_sync_loop() -> None:
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
+# The interactive API pages (/docs, /redoc, /openapi.json) answer without a login: off in production,
+# on in the selftest profile.
+_api_pages = {"docs_url": None, "redoc_url": None, "openapi_url": None} if services.profile == PRODUCTION else {}
+
 app = FastAPI(
     title="The Sentry — CLOVE HQ Site Intelligence",
     version="2.0.0",
     description="High-Speed Hybrid VLM Surveillance & Incident Detection Engine (Clove Technologies)",
     lifespan=lifespan,
+    **_api_pages,
 )
 
 @app.exception_handler(Exception)
@@ -378,10 +407,12 @@ class GracefulShutdownMiddleware:
         except (asyncio.CancelledError, GeneratorExit):
             pass
 
+# The dashboard is served by this app and calls it with relative URLs (same origin), which needs no
+# CORS permission. No other origin is allowed, and no browser credentials are shared with one.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=[],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -571,8 +602,11 @@ def api_auth_logout(request: Request, credentials: Optional[HTTPAuthorizationCre
 
 
 @app.post("/api/auth/change-password")
-def api_auth_change_password(body: ChangePasswordBody, admin_user: str = Depends(require_admin)):
-    ok, err = auth_service.change_password(admin_user, body.old_password, body.new_password)
+def api_auth_change_password(body: ChangePasswordBody, request: Request, admin_user: str = Depends(require_admin),
+                             credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)):
+    # The other sessions of this user end; the one that changed the password stays signed in.
+    ok, err = auth_service.change_password(admin_user, body.old_password, body.new_password,
+                                           keep_token=_request_token(credentials, request))
     if not ok:
         raise HTTPException(status_code=400, detail=err or "Failed to change password")
     return {"status": "ok", "message": "Password successfully updated"}
@@ -1184,7 +1218,9 @@ async def api_errors_journal(limit: int = Query(100, ge=1, le=1000)):
 
 @app.get("/api/health/vlm")
 async def api_vlm_health():
-    return await vlm_pool.health_check()
+    # Open and read-only: the background loop's view. Asking the servers here set the health flags
+    # from one attempt, past the rule of the loop (unhealthy only when every attempt failed).
+    return vlm_pool.health_view()
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1261,7 +1297,7 @@ async def api_network_hotspot_config(body: NetworkConfigBody):
     )
 
 
-@app.get("/api/network/wifi/scan")
+@app.get("/api/network/wifi/scan", dependencies=[Depends(require_admin)])
 async def api_network_wifi_scan():
     """Scan for surrounding Wi-Fi access points."""
     networks = await network_service.scan_wifi()
@@ -1367,10 +1403,18 @@ async def api_restart_vlm_container(container_name: str, auth_user: dict = Depen
     return {"status": "ok" if success else "error", "message": msg, "restarted": success}
 
 
-@app.post("/api/vlm/probe")
+@app.post("/api/vlm/probe", dependencies=[Depends(require_admin)])
 @app.get("/api/vlm/health")
-async def probe_vlm_endpoints():
-    """Trigger manual ping, health check and latency probe on all vLLM shards."""
+async def probe_vlm_endpoints(request: Request):
+    """POST /api/vlm/probe (admin): ping, health check and latency probe on all vLLM shards; sets
+    their health flags. GET /api/vlm/health (open): the same answer from the background loop's
+    flags, without asking the servers and without changing a flag."""
+    if request.method != "POST":
+        probe_results = vlm_pool.probe_view()
+        return {
+            "health": {r["url"]: r["healthy"] for r in probe_results},
+            "probe": probe_results,
+        }
     probe_results = await vlm_pool.probe()
     return {
         "health": {r["url"]: r["healthy"] for r in probe_results},
@@ -1416,7 +1460,7 @@ def api_get_report_pdf(report_id: int):
     )
 
 
-@app.post("/api/reports/generate")
+@app.post("/api/reports/generate", dependencies=[Depends(require_admin)])
 async def api_generate_report(body: GenerateReportBody = Body(...)):
     """Trigger on-demand shift report generation and email dispatch."""
     loop = asyncio.get_running_loop()
@@ -1435,8 +1479,9 @@ async def api_generate_report(body: GenerateReportBody = Body(...)):
 
 
 @app.get("/api/reports/stats")
-def api_get_reporting_stats():
-    """Returns reporting schedule status, buffer capacity, recipients, and next scheduled runs."""
+def api_get_reporting_stats(request: Request, credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)):
+    """Returns reporting schedule status, buffer capacity, recipients, and next scheduled runs.
+    The mail addresses (recipients, sender) only to a signed-in administrator."""
     # Reports go out at every 6-hour slot (see ReportingService._due_reports).
     now = datetime.now()
     next_run = (now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=6 - now.hour % 6))
@@ -1445,7 +1490,7 @@ def api_get_reporting_stats():
     sys_cfg = config_manager.get()
     buf_stats = reporting_service.get_buffer_stats()
 
-    return {
+    answer = {
         "enabled": getattr(sys_cfg, "reporting_enabled", True),
         "schedule_hours": [0, 6, 12, 18],
         "next_scheduled_run": next_run.strftime("%b %d, %Y %H:%M:%S IST"),
@@ -1458,6 +1503,10 @@ def api_get_reporting_stats():
         "disk_usage_mb": buf_stats.get("disk_usage_mb", 0.0),
         "average_pdf_kb": buf_stats.get("average_pdf_kb", 0.0),
     }
+    if not _is_admin(credentials, request):
+        answer.pop("recipients")
+        answer.pop("sender_email")
+    return answer
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1465,19 +1514,22 @@ def api_get_reporting_stats():
 # ══════════════════════════════════════════════════════════════
 
 @app.get("/api/watchdog/status")
-def api_get_watchdog_status():
-    """Returns real-time health watchdog telemetry and 24h health snapshot."""
+def api_get_watchdog_status(request: Request, credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)):
+    """Returns real-time health watchdog telemetry and 24h health snapshot. The mail recipients only
+    to a signed-in administrator."""
     summary = watchdog.get_summary()
     daily_snapshot = watchdog_emailer.compile_daily_health_summary()
     sys_cfg = config_manager.get()
-    return {
+    answer = {
         "watchdog": summary,
         "daily_snapshot": daily_snapshot,
         "watchdog_alerts_enabled": getattr(sys_cfg, "watchdog_alerts_enabled", True),
         "daily_digest_enabled": getattr(sys_cfg, "daily_digest_enabled", True),
         "daily_digest_hour": getattr(sys_cfg, "daily_digest_hour", 8),
-        "recipients": watchdog_emailer._get_recipients(),
     }
+    if _is_admin(credentials, request):
+        answer["recipients"] = watchdog_emailer._get_recipients()
+    return answer
 
 
 @app.post("/api/watchdog/test-alert", dependencies=[Depends(require_admin)])
@@ -1506,7 +1558,7 @@ def api_send_daily_digest():
     return {"status": "ok", "dispatched": success, "message": "24-Hour System Health Digest compilation and email queued."}
 
 
-@app.post("/api/watchdog/sweep-processes")
+@app.post("/api/watchdog/sweep-processes", dependencies=[Depends(require_admin)])
 def api_sweep_processes():
     """Forces an immediate process table sanitation sweep to terminate stale or rogue processes."""
     cleaned = watchdog.audit_and_sanitize_processes(startup=False)
@@ -1527,6 +1579,32 @@ async def api_audit_containers():
         "container_watchdog": container_manager.get_stats(),
     }
 
+
+
+# ══════════════════════════════════════════════════════════════
+#  Version and readiness (read-only, open; backend/app/readiness.py)
+# ══════════════════════════════════════════════════════════════
+
+def _version_info() -> dict:
+    return readiness.version_info(getattr(config_manager.get(), "config_version", None),
+                                  readiness.read_schema_version(paths.database_path()), services.profile)
+
+
+@app.get("/api/version")
+async def api_version():
+    """Version of the code, of the settings file and of the database. Reads, never writes."""
+    return _version_info()
+
+
+@app.get("/api/health/ready")
+async def api_health_ready():
+    """Readiness for the status command, doctor and the installer: cameras sending video, model servers
+    healthy by the background loop's last check, newest routine check. Asks no model server, does not
+    sync the camera list (no get_config()), writes nothing. 503 while not ready."""
+    from fastapi.responses import JSONResponse
+    state = readiness.ready_state(camera_manager=camera_manager, frame_store=frame_store, vlm_pool=vlm_pool,
+                                  seconds_since_check=_seconds_since_check, version=_version_info())
+    return JSONResponse(state, status_code=200 if state["ready"] else 503)
 
 
 _index_html_cache: tuple[float, bytes] = (0.0, b"")
@@ -1563,12 +1641,21 @@ class FastStaticFiles(StaticFiles):
     Completely eliminates anyio.to_thread threadpool bottlenecks,
     serving assets in sub-millisecond time even under heavy multi-camera streaming.
     """
+    # The in-memory copies are bounded: a file larger than CACHE_MAX_FILE_BYTES is read each time and
+    # never kept, at most CACHE_MAX_ENTRIES files are kept (the oldest kept goes first), and a file is
+    # kept under its resolved place in the folder, so different spellings of one path share one copy.
+    CACHE_MAX_ENTRIES = 256
+    CACHE_MAX_FILE_BYTES = 8 * 1024 * 1024
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._cache: dict[str, tuple[float, bytes, str]] = {}
 
     async def get_response(self, path: str, scope: Scope) -> Response:
         import mimetypes
+        from starlette.exceptions import HTTPException as StarletteHTTPException
+        if scope["method"] not in ("GET", "HEAD"):           # as StaticFiles itself answers
+            raise StarletteHTTPException(status_code=405)
         clean_path = path.strip("/") if path else "index.html"
         if not clean_path or clean_path == ".":
             clean_path = "index.html"
@@ -1582,14 +1669,19 @@ class FastStaticFiles(StaticFiles):
 
         try:
             mtime = os.path.getmtime(file_path)
-            cached = self._cache.get(clean_path)
+            key = file_path.relative_to(base).as_posix()
+            cached = self._cache.get(key)
             if cached is not None and cached[0] == mtime:
                 content, media_type = cached[1], cached[2]
             else:
                 content = file_path.read_bytes()
                 media_type, _ = mimetypes.guess_type(str(file_path))
                 media_type = media_type or "application/octet-stream"
-                self._cache[clean_path] = (mtime, content, media_type)
+                self._cache.pop(key, None)
+                if len(content) <= self.CACHE_MAX_FILE_BYTES:
+                    while len(self._cache) >= self.CACHE_MAX_ENTRIES:
+                        self._cache.pop(next(iter(self._cache)))
+                    self._cache[key] = (mtime, content, media_type)
 
             headers = {}
             if clean_path.endswith(".html"):

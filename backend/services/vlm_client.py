@@ -538,6 +538,22 @@ class MIGAwareVLMPool:
         """Backwards-compatible property (used by scheduler for logging)."""
         return [{"url": s.url, "model": s.model} for s in self._shards]
 
+    def health_view(self) -> dict[str, bool]:
+        """Each shard's health as the background loop last found it (url -> healthy). Asks no
+        server and changes no flag: what the open GET /api/health/vlm answers."""
+        return {shard.url: shard.healthy for shard in self._shards}
+
+    def probe_view(self) -> list[dict]:
+        """probe()'s answer from the background loop's flags, without asking the servers (no
+        ping time): what the open GET /api/vlm/health answers. Changes no flag."""
+        return [{
+            "url": shard.url,
+            "port": shard.url.split(":")[-1],
+            "healthy": shard.healthy,
+            "ping_ms": None,
+            "model": shard.model,
+        } for shard in self._shards]
+
     async def health_check(self) -> dict[str, bool]:
         """Manual health check (all shards); updates healthy flags."""
         results = {}

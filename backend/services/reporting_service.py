@@ -54,6 +54,22 @@ DEFAULT_PROVIDER_NAME = "Clove Technologies"
 ASSETS_DIR = paths.templates_dir() / "assets"
 
 
+def render_report_html(template_str: str, **context: Any) -> str:
+    """
+    The report page that WeasyPrint turns into the PDF. Autoescape is on: the model's text, camera
+    names and settings reach the page as text, never as markup. The one value that is markup on
+    purpose, written_summary_html (from _link_summary_to_events, which escapes the words itself and
+    adds only the links to the incident rows), is marked safe. In the template, the site and provider
+    names in the page footer's CSS carry `| safe`: inside CSS an HTML escape would be printed as
+    written (&amp;), so they go in as before (they come from system.json, not from the model).
+    """
+    from markupsafe import Markup
+
+    if context.get("written_summary_html"):
+        context["written_summary_html"] = Markup(context["written_summary_html"])
+    return Environment(autoescape=True).from_string(template_str).render(**context)
+
+
 class ReportingService:
     def __init__(
         self,
@@ -887,9 +903,6 @@ class ReportingService:
         with open(template_file, "r") as f:
             template_str = f.read()
 
-        env = Environment()
-        template = env.from_string(template_str)
-
         sys_config = self._get_sys_config()
         site_name = sys_config.get("report_site_name", DEFAULT_SITE_NAME)
         provider_name = sys_config.get("report_provider_name", DEFAULT_PROVIDER_NAME)
@@ -899,7 +912,8 @@ class ReportingService:
             path = Path(sys_config.get(key) or (ASSETS_DIR / default_file))
             return str(path.resolve()) if path.exists() else ""
 
-        html_content = template.render(
+        html_content = render_report_html(
+            template_str,
             settings={
                 "title": title,
                 "site_name": site_name,

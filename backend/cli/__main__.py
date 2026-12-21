@@ -14,6 +14,22 @@
       The backend start of run.sh: read-only checks, CUDA_VISIBLE_DEVICES and PYTHONWARNINGS as
       run.sh sets them, then replaces itself with run.sh's uvicorn command line. --print-exec
       prints that command line and environment and exits (backend/cli/serve.py).
+
+  version
+      The version of the code. Loads nothing but the package's version string.
+
+  paths
+      Every location of the path resolver (backend/cli/config_cmd.py).
+
+  config get <key> [--file F] | config validate [--file F]
+      One setting as the backend would use it (never the hotspot password), or whether the
+      settings file would be used or refused. Reads only (backend/cli/config_cmd.py).
+
+  status [--port N]
+      The service unit's state and GET /api/health/ready of the backend (backend/cli/status.py).
+
+  doctor --offline [--site DIR]
+      Read-only checks that need neither root nor a running backend (backend/cli/doctor.py).
 """
 from __future__ import annotations
 
@@ -36,6 +52,22 @@ def main(argv: Optional[List[str]] = None) -> int:
     if command == "serve":
         from backend.cli import serve
         return serve.main(rest)
+    if command == "version":
+        from backend import __version__
+        print(f"RapidAlert {__version__}")
+        return 0
+    if command == "paths":
+        from backend.cli import config_cmd
+        return config_cmd.paths_main(rest)
+    if command == "config":
+        from backend.cli import config_cmd
+        return config_cmd.config_main(rest)
+    if command == "status":
+        from backend.cli import status
+        return status.main(rest)
+    if command == "doctor":
+        from backend.cli import doctor
+        return doctor.main(rest)
     print(f"unknown command {command!r}\n{__doc__}", file=sys.stderr)
     return 2
 

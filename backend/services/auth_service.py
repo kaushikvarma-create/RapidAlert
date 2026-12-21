@@ -219,8 +219,10 @@ class AuthService:
         conn.execute("DELETE FROM admin_sessions WHERE token = ?", (token.strip(),))
         conn.commit()
 
-    def change_password(self, username: str, old_password: str, new_password: str) -> Tuple[bool, Optional[str]]:
-        """Verify old password and set new password."""
+    def change_password(self, username: str, old_password: str, new_password: str,
+                        keep_token: Optional[str] = None) -> Tuple[bool, Optional[str]]:
+        """Verify old password and set new password. Every other session of the user ends (a token
+        someone else holds stops working); the session keep_token, the one that made the change, stays."""
         if not new_password or len(new_password) < 4:
             return False, "New password must be at least 4 characters long"
 
@@ -245,6 +247,8 @@ class AuthService:
             SET password_hash = ?, salt = ?
             WHERE username = ?
         """, (new_hash, new_salt.hex(), username.strip()))
+        conn.execute("DELETE FROM admin_sessions WHERE username = ? AND token != ?",
+                     (username.strip(), (keep_token or "").strip()))
         conn.commit()
         return True, None
 

@@ -12,9 +12,10 @@ What it does, in this order:
      settings of the selftest home, and serves the application on 127.0.0.1 with RAPIDALERT_PROFILE=selftest
      (backend/app/profiles.py builds the services; backend/app/lifecycle.py starts and stops them).
   5. Checks: the route table of the running app equals tests/golden/routes.json (when the checkout has it);
-     after the synthetic camera changes its picture, the drift trigger fires, the scheduler asks the fake
-     model, an alert is made, a row is stored, a WebSocket `alert` message arrives; the model request has the
-     form of tests/golden/model_request; the stop is clean and quick and leaves the clean-shutdown mark.
+     GET /api/version names the selftest profile and GET /api/health/ready turns ready (one camera
+     live, one model server healthy) within a minute; after the synthetic camera changes its picture, the
+     drift trigger fires, the scheduler asks the fake model, an alert is made, a row is stored, a WebSocket
+     `alert` message arrives; the model request has the form of tests/golden/model_request; the stop is clean and quick and leaves the clean-shutdown mark.
   6. Prints the result (and writes it as JSON with --report), removes the home unless --keep-home, and exits
      0 only when every check passed.
 
@@ -283,6 +284,23 @@ async def _checks(server: Any, port: int, fake: Any, code_root: Path, result: Di
     async with aiohttp.ClientSession() as session:
         async with session.get(f"{base}/api/auth/status") as resp:
             checks["http_answers"] = resp.status == 200
+        async with session.get(f"{base}/api/version") as resp:
+            version = await resp.json() if resp.status == 200 else {}
+            checks["version_route"] = version.get("profile") == "selftest" and bool(version.get("version"))
+        ready: Dict[str, Any] = {}
+
+        async def poll_ready() -> bool:
+            async with session.get(f"{base}/api/health/ready") as resp:
+                ready.clear()
+                ready.update(await resp.json())
+                return resp.status == 200 and ready.get("ready") is True
+
+        ready_deadline = time.monotonic() + max(1.0, min(60.0, deadline - time.monotonic()))
+        while not await poll_ready() and time.monotonic() < ready_deadline:
+            await asyncio.sleep(0.5)
+        result["ready"] = dict(ready)
+        checks["ready_route"] = ready.get("ready") is True and ready.get("cameras_live") == 1 \
+            and ready.get("shards_ok") == 1
         ws = await session.ws_connect(f"{base}/ws")
 
         async def read() -> None:

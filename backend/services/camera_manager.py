@@ -195,6 +195,12 @@ class CameraManager:
         with self._lock:
             return [dict(c) for c in self._config]
 
+    def configured_names(self) -> list[str]:
+        """Names of the enabled cameras of the list as last loaded. Unlike get_config() it does not
+        read cameras.json again, so it never starts or stops a capture thread (GET /api/health/ready)."""
+        with self._lock:
+            return [c["name"] for c in self._config if c.get("enabled", True) and c.get("name")]
+
     def config_for_file(self) -> list[dict]:
         """The camera list as it is written to cameras.json: the login kept in .env is not in it."""
         return [dict(c, url=env_file.hide_login(c.get("url", ""))) for c in self.get_config()]

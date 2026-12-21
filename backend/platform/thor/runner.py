@@ -1,8 +1,9 @@
 """
-The one object through which the launcher (`models ensure`, `serve`) reaches the host: it runs a
-program, asks a local model server over HTTP, reads the clock and sleeps. Nothing else in those
-commands starts a process or opens a socket, so a test replaces this object with a fake and sees
-every command that would have run (tests/test_models_ensure.py, tests/test_serve_exec.py).
+The one object through which the launcher (`models ensure`, `serve`) and the `status` and `doctor`
+commands reach the host: it runs a program, asks a local server over HTTP, reads the clock and
+sleeps. Nothing else in those commands starts a process or opens a socket, so a test replaces this
+object with a fake and sees every command that would have run (tests/test_models_ensure.py,
+tests/test_serve_exec.py, tests/test_cli_info.py).
 
 Importing this module creates and opens nothing.
 """
@@ -12,7 +13,7 @@ import http.client
 import subprocess
 import time
 from dataclasses import dataclass
-from typing import Mapping, Optional, Sequence
+from typing import Mapping, Optional, Sequence, Tuple
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,19 @@ class HostRunner:
             return body.decode("utf-8", errors="replace")
         except (OSError, http.client.HTTPException):
             return None
+        finally:
+            conn.close()
+
+    def http_get_status(self, port: int, path: str, timeout: float) -> Tuple[Optional[int], str]:
+        """GET http://localhost:<port><path>: (status, body) whatever the status (the readiness route
+        answers 503 with a body while not ready); (None, why) when there is no answer."""
+        conn = http.client.HTTPConnection("localhost", port, timeout=timeout)
+        try:
+            conn.request("GET", path)
+            reply = conn.getresponse()
+            return reply.status, reply.read().decode("utf-8", errors="replace")
+        except (OSError, http.client.HTTPException) as exc:
+            return None, f"{type(exc).__name__}: {exc}"
         finally:
             conn.close()
 
