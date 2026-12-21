@@ -19,6 +19,7 @@ from typing import Optional, Dict, Any, List, Tuple
 
 from backend.core import paths
 from backend.core.config import SYSTEM_CONFIG_PATH
+from backend.core.settings import store as settings_store
 from backend.core.error_tracker import error_tracker
 
 
@@ -43,13 +44,8 @@ class ContainerManager:
         self.warmup_grace_seconds = 180.0  # Allow 3 minutes for AWQ model loading before flagging unresponsive
 
     def _get_sys_config(self) -> dict:
-        try:
-            if self.config_path.exists():
-                with open(self.config_path, "r") as f:
-                    return json.load(f)
-        except Exception:
-            pass
-        return {}
+        # The file as written; a file that cannot be used gives its last good copy, else {} (as before).
+        return settings_store.read_fresh(self.config_path)
 
     @staticmethod
     def parse_uptime_seconds(started_at_str: str) -> float:

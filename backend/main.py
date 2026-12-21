@@ -124,6 +124,7 @@ from backend.scanner.api import add_scanned_cameras, known_cameras as scanner_kn
 # ══════════════════════════════════════════════════════════════════
 
 sys_cfg = config_manager.get()
+config_manager.finish_start()       # last good copy of config/system.json; a bad file is recorded
 
 frame_store = FrameStore(sys_cfg.frame_width, sys_cfg.jpeg_quality)
 camera_manager = CameraManager(CAMERAS_CONFIG_PATH, frame_store)

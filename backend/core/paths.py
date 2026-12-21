@@ -238,6 +238,11 @@ def mediamtx_yml() -> Path:
     return layout().mediamtx_yml
 
 
+def last_good_config_dir() -> Path:
+    """Where the settings store keeps the last copy of config/system.json that loaded (data folder)."""
+    return data_dir() / "config_last_good"
+
+
 def ensure_runtime_dirs() -> None:
     """Makes the data, clips and log folders (what importing core/config.py used to do)."""
     for folder in (data_dir(), clips_dir(), log_dir()):

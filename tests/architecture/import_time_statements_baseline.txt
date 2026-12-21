@@ -6,7 +6,6 @@
 # this file only shrinks.
 # Rewritten with: python3 -m tests.architecture.test_import_side_effects --regenerate
 # A baseline may be rewritten only in a commit that carries the owner's sign-off.
-backend/core/config.py | builds-object | 1
 backend/core/error_tracker.py | builds-object | 1
 backend/scanner/http.py | builds-object | 1
 backend/services/blackbox.py | builds-object | 1

@@ -1,21 +1,22 @@
 """
-Pins that config/system.json goes through SystemConfig / ConfigManager (backend/core/config.py) and back
-without losing a key, and writes down what today's code does with a file it cannot use.
+Pins that config/system.json goes through SystemConfig and the settings store (backend/core/config.py,
+backend/core/settings/store.py, which builds on ConfigManager) and back without losing a key, and what the
+store does with a file it cannot use.
 
 What is pinned
     - A SYNTHETIC settings file that has every key name of the tracked config/system.json (invented values)
       is loaded and saved again with a zero difference: same keys, same values, same order, same text.
     - Keys the model does not declare at the top level survive a save (extra="allow").
     - As the code is today: keys it does not know INSIDE a model endpoint or inside "network" are dropped at
-      the next save; the hotspot password moves from the file to .env; a file with one unusable value, or
-      one that is not JSON, is served as the built-in defaults.
-    - xfail(strict=True): an unusable file must not end as defaults on disk. It does today (load falls back
-      to SystemConfig(), the next update() or save() writes that over the site's file).
+      the next save; the hotspot password moves from the file to .env.
+    - Since step 9: a file with one unusable value, or one that is not JSON, is left exactly as it is on
+      disk; with no last good copy the built-in defaults are served (as before), update() is refused and
+      save() returns False. (Before step 9 the next update() or save() wrote the defaults over the site's
+      file; tests/test_settings_store.py covers the last good copy.)
 
 Which later step relies on it
-    Step 9 (the settings store that cannot destroy a site file): the round trip must stay a zero difference,
-    and the xfail below is the target of that step. When it starts to pass, strict makes the run fail until
-    the marker is removed in that step's commit.
+    Step 9 (the settings store that cannot destroy a site file): the round trip must stay a zero difference;
+    the expected failure written in step 3 is now the passing test_an_unusable_file_is_not_replaced_by_defaults_on_disk.
 
 Golden
     There is no golden file: the synthetic file below is input and expected output at once. Like a golden,
@@ -38,7 +39,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from backend.core import env as env_file  # noqa: E402
-from backend.core.config import ConfigManager, SystemConfig  # noqa: E402
+from backend.core.config import SystemConfig  # noqa: E402
+from backend.core.settings.store import SettingsFileInvalid, SettingsStore as ConfigManager  # noqa: E402
 
 TRACKED_SETTINGS = ROOT / "config" / "system.json"
 
@@ -253,25 +255,23 @@ def unusable_files():
 
 
 @pytest.mark.parametrize("kind", list(unusable_files()))
-def test_today_an_unusable_file_is_served_as_the_built_in_defaults_and_overwritten_by_the_next_save(tmp_path, env_path, kind):
+def test_an_unusable_file_with_no_last_good_copy_is_served_as_the_defaults_and_left_on_disk(tmp_path, env_path, kind):
     text = unusable_files()[kind]
     path = settings_file(tmp_path, text)
     manager = ConfigManager(config_path=path)
     defaults = SystemConfig().model_dump()
-    assert manager.as_dict() == defaults                  # every value, not only the unusable one
+    assert manager.as_dict() == defaults                  # every value, not only the unusable one (as before)
+    assert manager.problem() is not None and str(path) in manager.problem()
     assert path.read_text(encoding="utf-8") == text       # reading alone leaves the file as it is
 
-    manager.update({"jpeg_quality": 78})                  # any change saved from the dashboard
-    defaults["network"].pop("hotspot_password")
-    assert json.loads(path.read_text(encoding="utf-8")) == dict(defaults, jpeg_quality=78)
-    lost = key_names(SYNTHETIC) - key_names(json.loads(path.read_text(encoding="utf-8")))
-    assert lost == {"maintenance_restart_enabled", "maintenance_restart_interval_days", "maintenance_stagger_delay_sec",
-                    "report_email_recipients", "watchdog_email_recipients", "diagnostic_email_recipients"}
+    with pytest.raises(SettingsFileInvalid):
+        manager.update({"jpeg_quality": 78})              # any change saved from the dashboard is refused
+    assert manager.save() is False
+    assert path.read_text(encoding="utf-8") == text       # the site's file is not replaced by the defaults
+    assert manager.as_dict() == defaults
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith("system.json")] == ["system.json"]
 
 
-@pytest.mark.xfail(strict=True, reason="Today an unusable system.json ends as the built-in defaults on disk: load() falls "
-                                       "back to SystemConfig() and the next update()/save() writes that over the site's "
-                                       "file. Step 9 (settings store) makes this pass; remove the marker in that commit.")
 @pytest.mark.parametrize("kind", list(unusable_files()))
 def test_an_unusable_file_is_not_replaced_by_defaults_on_disk(tmp_path, env_path, kind):
     text = unusable_files()[kind]

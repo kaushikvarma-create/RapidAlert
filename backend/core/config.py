@@ -275,7 +275,11 @@ class SystemConfig(BaseModel):
 # ══════════════════════════════════════════════════════════════════════
 
 class ConfigManager:
-    """Manages loading, updating, and saving the system configuration."""
+    """Manages loading, updating, and saving the system configuration.
+
+    The running system uses backend.core.settings.store.SettingsStore, which builds on this class:
+    it keeps a last good copy and never writes over a file it could not use. `config_manager`
+    below is that store."""
 
     def __init__(self, config_path: Path = SYSTEM_CONFIG_PATH):
         self.config_path = config_path
@@ -358,5 +362,10 @@ class ConfigManager:
             return False
 
 
-# Global singleton instance
-config_manager = ConfigManager()
+# The global settings store, `from backend.core.config import config_manager` as before. It is
+# built on first use (backend/core/settings/store.py imports this module, so it cannot be built here).
+def __getattr__(name: str):
+    if name == "config_manager":
+        from backend.core.settings import store
+        return store.default()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

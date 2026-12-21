@@ -28,6 +28,7 @@ from jinja2 import Environment
 from backend.core import env as env_file
 from backend.core import paths
 from backend.core.config import DATABASE_PATH, SYSTEM_CONFIG_PATH, CAMERAS_CONFIG_PATH, DEFAULT_VLM_MODEL
+from backend.core.settings import store as settings_store
 from backend.core.error_tracker import error_tracker
 from backend.core.shutdown_logger import log_system_event
 
@@ -112,13 +113,8 @@ class ReportingService:
             )
 
     def _get_sys_config(self) -> dict:
-        try:
-            if self.config_path.exists():
-                with open(self.config_path, "r") as f:
-                    return json.load(f)
-        except Exception:
-            pass
-        return {}
+        # The file as written; a file that cannot be used gives its last good copy, else {} (as before).
+        return settings_store.read_fresh(self.config_path)
 
     def _get_vlm_model(self) -> str:
         cfg = self._get_sys_config()

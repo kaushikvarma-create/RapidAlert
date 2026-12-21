@@ -37,15 +37,13 @@ def _ensure_mig_device_configured() -> None:
         if not current:
             # Check if backend_mig_uuid from system.json is active
             try:
-                import json
-                from backend.core.config import SYSTEM_CONFIG_PATH
-                if SYSTEM_CONFIG_PATH.exists():
-                    cfg = json.loads(SYSTEM_CONFIG_PATH.read_text(encoding="utf-8"))
-                    cfg_uuid = cfg.get("backend_mig_uuid")
-                    if cfg_uuid and any(cfg_uuid in line for line in valid_devices):
-                        os.environ["CUDA_VISIBLE_DEVICES"] = cfg_uuid
-                        print(f"[NvidiaIngest] 🎯 Auto-configured CUDA_VISIBLE_DEVICES={cfg_uuid} from system config for NVDEC decoding")
-                        return
+                from backend.core.settings import store as settings_store
+                cfg = settings_store.read_fresh()     # {} for a missing file, the last good copy for a bad one
+                cfg_uuid = cfg.get("backend_mig_uuid")
+                if cfg_uuid and any(cfg_uuid in line for line in valid_devices):
+                    os.environ["CUDA_VISIBLE_DEVICES"] = cfg_uuid
+                    print(f"[NvidiaIngest] 🎯 Auto-configured CUDA_VISIBLE_DEVICES={cfg_uuid} from system config for NVDEC decoding")
+                    return
             except Exception:
                 pass
 

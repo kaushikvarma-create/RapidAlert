@@ -20,6 +20,7 @@ from typing import Optional, Dict, Any, List, Tuple
 
 from backend.core import env as env_file
 from backend.core.config import DATABASE_PATH, SYSTEM_CONFIG_PATH
+from backend.core.settings import store as settings_store
 from backend.core.error_tracker import error_tracker
 
 
@@ -342,13 +343,8 @@ class WatchdogEmailer:
         return self._local.conn
 
     def _get_sys_config(self) -> dict:
-        try:
-            if self.config_path.exists():
-                with open(self.config_path, "r") as f:
-                    return json.load(f)
-        except Exception:
-            pass
-        return {}
+        # The file as written; a file that cannot be used gives its last good copy, else {} (as before).
+        return settings_store.read_fresh(self.config_path)
 
     def get_diagnostic_recipients(self) -> list[str]:
         """Who gets the machine's status and diagnostic mails (boot report, AnyDesk, heat and power)."""
