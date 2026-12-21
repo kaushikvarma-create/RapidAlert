@@ -97,6 +97,24 @@ class TestContainerManager(unittest.IsolatedAsyncioTestCase):
         self.assertIn("restarted successfully", msg)
         self.assertEqual(len(self.mgr._restart_history["rapidalert_vllm_0"]), 1)
 
+    @patch("asyncio.create_subprocess_exec")
+    async def test_launch_runs_the_start_script_with_the_settings_directory(self, mock_exec):
+        """Step 12: the start script gets the path resolver's settings directory, as `models ensure`
+        gives it, and the rest of this process's environment (nothing really runs here)."""
+        from backend.core import paths
+        mock_proc = AsyncMock()
+        mock_proc.returncode = 0
+        mock_proc.communicate.return_value = (b"stub-id\n", b"")
+        mock_exec.return_value = mock_proc
+
+        ok, _msg = await self.mgr.launch_container_from_config(1, {"url": "http://localhost:18001"})
+        self.assertTrue(ok)
+        args, kwargs = mock_exec.call_args
+        self.assertEqual(list(args), [str(paths.scripts_dir() / "start_vllm.sh"), "1"])
+        self.assertEqual(kwargs["env"]["RAPIDALERT_CONFIG_DIR"], str(paths.config_dir()))
+        self.assertEqual({k: v for k, v in kwargs["env"].items() if k != "RAPIDALERT_CONFIG_DIR"},
+                         {k: v for k, v in os.environ.items() if k != "RAPIDALERT_CONFIG_DIR"})
+
 
 class TestWatchdogContainerSelfHealing(unittest.IsolatedAsyncioTestCase):
     async def test_audit_and_heal_crashed_container(self):

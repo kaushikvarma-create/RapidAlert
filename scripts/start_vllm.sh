@@ -5,11 +5,19 @@
 #
 #  Used by run.sh at boot and by the backend's container manager when
 #  the watchdog has to recreate a container, so both always start a
-#  container the same way. Settings come from config/system.json.
+#  container the same way. Settings come from system.json in the
+#  settings directory.
 #
 #  Usage: scripts/start_vllm.sh <instance index>     (0, 1, ...)
 #  Removes any existing container of that name first, then starts a
-#  fresh one and prints its id.
+#  fresh one and prints its id. Exits 1, before any container command,
+#  when system.json cannot be read as a JSON object.
+#
+#  Environment (each unset or empty: today's place):
+#    RAPIDALERT_CONFIG_DIR      settings directory     <checkout>/config
+#    RAPIDALERT_MODELS_DIR      model cache (mounted)  $HOME/huggingface
+#    RAPIDALERT_VLLM_CACHE_DIR  compile caches         $HOME/.cache/rapidalert/vllm
+#    RAPIDALERT_VLLM_IMAGE      image reference        the tag below
 # ═══════════════════════════════════════════════════════════════════
 set -euo pipefail
 
@@ -17,9 +25,21 @@ i="${1:?usage: start_vllm.sh <instance index>}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-VLLM_IMAGE="ghcr.io/nvidia-ai-iot/vllm:latest-jetson-thor"
-HF_CACHE="$HOME/huggingface"
-cfg() { python3 -c "import json; d=json.load(open('config/system.json')); print(d.get('$1', '$2'))" 2>/dev/null || echo "$2"; }
+VLLM_IMAGE="${RAPIDALERT_VLLM_IMAGE:-ghcr.io/nvidia-ai-iot/vllm:latest-jetson-thor}"
+HF_CACHE="${RAPIDALERT_MODELS_DIR:-$HOME/huggingface}"
+SETTINGS_DIR="${RAPIDALERT_CONFIG_DIR:-$ROOT_DIR/config}"
+SETTINGS_FILE="$SETTINGS_DIR/system.json"
+# The path is written into the python3 -c lines below, inside single quotes.
+case "$SETTINGS_FILE" in
+    *\'*|*\\*) echo "start_vllm.sh: the settings path may not contain a quote or a backslash: $SETTINGS_FILE" >&2; exit 1 ;;
+esac
+# A settings file that cannot be read used to start a container from built-in fallbacks
+# (4096 tokens, GPU share 0.2, no model name). Now nothing is started.
+if ! python3 -c "import json; d=json.load(open('$SETTINGS_FILE')); raise SystemExit(0 if isinstance(d, dict) else 1)" 2>/dev/null; then
+    echo "start_vllm.sh: cannot read $SETTINGS_FILE as a JSON object; no container started" >&2
+    exit 1
+fi
+cfg() { python3 -c "import json; d=json.load(open('$SETTINGS_FILE')); print(d.get('$1', '$2'))" 2>/dev/null || echo "$2"; }
 VLLM_PORT_START="$(cfg vllm_port_start 8000)"
 VLLM_MODEL="$(cfg vllm_model '')"
 VLLM_MAX_MODEL_LEN="$(cfg vllm_max_model_len 4096)"
@@ -31,21 +51,21 @@ PORT=$(( VLLM_PORT_START + i ))
 CNAME="rapidalert_vllm_${i}"
 
 # Extract per-endpoint config from system.json
-EP_MODEL=$(python3 -c "import json; d=json.load(open('config/system.json')); eps=d.get('vllm_endpoints', []); print(eps[$i]['model'] if $i < len(eps) else d.get('vllm_model'))" 2>/dev/null || echo "$VLLM_MODEL")
-EP_TOKENIZER=$(python3 -c "import json; d=json.load(open('config/system.json')); eps=d.get('vllm_endpoints', []); print(eps[$i].get('tokenizer', '') if $i < len(eps) else '')" 2>/dev/null || echo "")
-EP_QUANTIZATION=$(python3 -c "import json; d=json.load(open('config/system.json')); eps=d.get('vllm_endpoints', []); print(eps[$i].get('quantization', d.get('vllm_quantization', '')) if $i < len(eps) else d.get('vllm_quantization', ''))" 2>/dev/null || echo "$VLLM_QUANTIZATION")
+EP_MODEL=$(python3 -c "import json; d=json.load(open('$SETTINGS_FILE')); eps=d.get('vllm_endpoints', []); print(eps[$i]['model'] if $i < len(eps) else d.get('vllm_model'))" 2>/dev/null || echo "$VLLM_MODEL")
+EP_TOKENIZER=$(python3 -c "import json; d=json.load(open('$SETTINGS_FILE')); eps=d.get('vllm_endpoints', []); print(eps[$i].get('tokenizer', '') if $i < len(eps) else '')" 2>/dev/null || echo "")
+EP_QUANTIZATION=$(python3 -c "import json; d=json.load(open('$SETTINGS_FILE')); eps=d.get('vllm_endpoints', []); print(eps[$i].get('quantization', d.get('vllm_quantization', '')) if $i < len(eps) else d.get('vllm_quantization', ''))" 2>/dev/null || echo "$VLLM_QUANTIZATION")
 # MIG UUID — pins this container exclusively to its MIG slice
-EP_MIG_UUID=$(python3 -c "import json; d=json.load(open('config/system.json')); eps=d.get('vllm_endpoints', []); print(eps[$i].get('mig_uuid', '') if $i < len(eps) else '')" 2>/dev/null || echo "")
-EP_SM=$(python3 -c "import json; d=json.load(open('config/system.json')); eps=d.get('vllm_endpoints', []); print(eps[$i].get('sm_count', '?') if $i < len(eps) else '?')" 2>/dev/null || echo "?")
+EP_MIG_UUID=$(python3 -c "import json; d=json.load(open('$SETTINGS_FILE')); eps=d.get('vllm_endpoints', []); print(eps[$i].get('mig_uuid', '') if $i < len(eps) else '')" 2>/dev/null || echo "")
+EP_SM=$(python3 -c "import json; d=json.load(open('$SETTINGS_FILE')); eps=d.get('vllm_endpoints', []); print(eps[$i].get('sm_count', '?') if $i < len(eps) else '?')" 2>/dev/null || echo "?")
 # Per-endpoint GPU memory utilization — lower on the 12SM shard to protect NVDEC/GUI
-EP_GPU_UTIL=$(python3 -c "import json; d=json.load(open('config/system.json')); eps=d.get('vllm_endpoints', []); print(eps[$i].get('gpu_utilization', d.get('vllm_gpu_utilization', 0.95)) if $i < len(eps) else d.get('vllm_gpu_utilization', 0.95))" 2>/dev/null || echo "${VLLM_GPU_UTILIZATION}")
+EP_GPU_UTIL=$(python3 -c "import json; d=json.load(open('$SETTINGS_FILE')); eps=d.get('vllm_endpoints', []); print(eps[$i].get('gpu_utilization', d.get('vllm_gpu_utilization', 0.95)) if $i < len(eps) else d.get('vllm_gpu_utilization', 0.95))" 2>/dev/null || echo "${VLLM_GPU_UTILIZATION}")
 
 # Optional fixed KV-cache size (GiB -> bytes); empty = vLLM auto-sizes from gpu_utilization.
 # See VLMEndpointConfig.kv_cache_gb in backend/core/config.py for why this exists.
-EP_KV_BYTES=$(python3 -c "import json; d=json.load(open('config/system.json')); eps=d.get('vllm_endpoints', []); g=float(eps[$i].get('kv_cache_gb', 0) or 0) if $i < len(eps) else 0; print(int(g * 1024**3) if g > 0 else '')" 2>/dev/null || echo "")
+EP_KV_BYTES=$(python3 -c "import json; d=json.load(open('$SETTINGS_FILE')); eps=d.get('vllm_endpoints', []); g=float(eps[$i].get('kv_cache_gb', 0) or 0) if $i < len(eps) else 0; print(int(g * 1024**3) if g > 0 else '')" 2>/dev/null || echo "")
 
 # Ensure persistent JIT compiler cache exists on host so restarts and rebuilds never recompile
-VLLM_HOST_CACHE="$HOME/.cache/rapidalert/vllm"
+VLLM_HOST_CACHE="${RAPIDALERT_VLLM_CACHE_DIR:-$HOME/.cache/rapidalert/vllm}"
 mkdir -p "${VLLM_HOST_CACHE}/triton" "${VLLM_HOST_CACHE}/nv" "${VLLM_HOST_CACHE}/vllm_cache"
 
 # Collect MIG capability device nodes if MIG is enabled (clean slice isolation as in commit aeb128af)

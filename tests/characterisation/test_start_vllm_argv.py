@@ -28,10 +28,12 @@ HOW THE SCRIPT IS RUN WITHOUT EDITING IT
 
 WHICH LATER STEP RELIES ON IT
     Step 12 (scripts/start_vllm.sh takes its directories and the image reference from the
-    environment; the Python launcher calls it): the goldens must be byte-identical before and after,
-    except no_settings_file_instance_0.json, whose behaviour step 12 changes on purpose (exit
-    non-zero instead of falling back to 4096 and 0.2). Step 6 (the container manager's path to the
-    script) relies on the script being directly executable.
+    environment; the Python launcher calls it): the goldens are byte-identical before and after,
+    except no_settings_file_instance_0.json, whose behaviour step 12 changed on purpose: a settings
+    file that is missing, not JSON or not a JSON object now stops the script with exit 1 before
+    any docker command, instead of starting a container from the fallbacks 4096 / 0.2 / no model
+    (owner sign-off line). Step 6 (the container manager's path to the script) relies on the
+    script being directly executable.
 
 HOW TO REGENERATE THE GOLDEN ON PURPOSE
     RAPIDALERT_REGEN_GOLDEN=1 python3 -m pytest tests/characterisation/test_start_vllm_argv.py -q -p no:cacheprovider
@@ -669,18 +671,71 @@ def test_hf_token_of_the_caller_is_passed_on_the_command_line(sandbox, case_runs
     assert [a if a != "HF_TOKEN=synthetic-token" else "HF_TOKEN=" for a in start] == base
 
 
-def test_unreadable_settings_behave_like_a_missing_file(sandbox, case_runs):
-    """Today's behaviour (step 12 changes it on purpose): a settings file that is not JSON does
-    not stop the script; it starts a container from the built-in fallbacks."""
-    missing = case_runs("no_settings_file_instance_0")
-    broken = sandbox(settings=None, settings_text="{ not json", index=0)
-    assert broken.returncode == 0
-    assert broken.calls_of("docker") == missing.calls_of("docker")
-    s = summarise(missing.calls_of("docker")[-1])
-    assert serve_flag(s, "--port") == "8000"
-    assert serve_flag(s, "--max-model-len") == "4096"
-    assert serve_flag(s, "--gpu-memory-utilization") == "0.2"
-    assert "EP_MODEL=" in s["container_env"]
+@pytest.mark.parametrize("settings_text", [None, "{ not json", "", "[1, 2]", "null"])
+def test_unreadable_settings_are_refused_before_any_container_command(settings_text, sandbox):
+    """Step 12 (on purpose, owner sign-off line): a settings file that is missing, not JSON or not
+    a JSON object stops the script with exit 1. No docker command runs, nothing is created; it used
+    to start a container from the fallbacks 4096 / 0.2 / no model name."""
+    run = sandbox(settings=None, settings_text=settings_text, index=0)
+    assert run.returncode == 1
+    assert run.calls_of("docker") == []
+    assert run.commands == ["bash", "dirname", "python3"]
+    assert run.home_tree == []
+    assert run.stdout == ""
+    assert "cannot read" in run.stderr and "no container started" in run.stderr
+    golden = json.loads(golden_text("no_settings_file_instance_0"))
+    assert golden["exit_code"] == 1 and golden["docker_calls"] == [] and golden["summary"] is None
+
+
+ENV_VARS = ("RAPIDALERT_CONFIG_DIR", "RAPIDALERT_MODELS_DIR", "RAPIDALERT_VLLM_CACHE_DIR", "RAPIDALERT_VLLM_IMAGE")
+
+
+def test_empty_environment_values_give_todays_places(sandbox):
+    """Each variable set but empty counts as unset: the argv is the golden's, byte for byte."""
+    run = sandbox(settings=SETTINGS, index=0, extra_env={name: "" for name in ENV_VARS})
+    assert run.returncode == 0, run.stderr
+    assert doc_text(build_doc("instance_0", run)) == golden_text("instance_0")
+
+
+def test_directories_and_image_come_from_the_environment(sandbox, tmp_path):
+    """Settings directory, model directory, compile-cache directory and image reference from the
+    environment; no settings file in the checkout, so the values can only come from there."""
+    settings_dir, models_dir, cache_dir = (tmp_path / n for n in ("settings", "models", "cache"))
+    settings_dir.mkdir()
+    (settings_dir / "system.json").write_text(json.dumps(_mutated_settings(vllm_max_model_len=5120)))
+    image = "registry.invalid/synthetic/model-server:test"
+    run = sandbox(settings=None, index=1, extra_env={
+        "RAPIDALERT_CONFIG_DIR": str(settings_dir), "RAPIDALERT_MODELS_DIR": str(models_dir),
+        "RAPIDALERT_VLLM_CACHE_DIR": str(cache_dir), "RAPIDALERT_VLLM_IMAGE": image})
+    assert run.returncode == 0, run.stderr
+    rm, start = run.calls_of("docker")
+    assert rm == ["rm", "-f", "rapidalert_vllm_1"]
+    s = summarise(start)
+    assert s["image"] == image
+    assert serve_flag(s, "--max-model-len") == "5120"
+    assert serve_flag(s, "--port") == "18001"
+    assert f"EP_MODEL={SETTINGS['vllm_endpoints'][1]['model']}" in s["container_env"]
+    assert s["mounts"] == [
+        f"{models_dir}:/data/models/huggingface",
+        f"{cache_dir}/triton:/root/.triton",
+        f"{cache_dir}/nv:/root/.nv",
+        f"{cache_dir}/vllm_cache:/root/.cache/vllm",
+    ]
+    assert sorted(p.name for p in cache_dir.iterdir()) == ["nv", "triton", "vllm_cache"]
+    assert run.home_tree == []          # nothing under the caller's home
+    python_calls = run.calls_of("python3")
+    assert python_calls and all(str(settings_dir / "system.json") in c[1] for c in python_calls)
+
+
+@pytest.mark.parametrize("name", ["it's", "back\\slash"])
+def test_a_settings_path_that_cannot_be_quoted_is_refused(name, sandbox, tmp_path):
+    settings_dir = tmp_path / name
+    settings_dir.mkdir()
+    (settings_dir / "system.json").write_text(json.dumps(SETTINGS))
+    run = sandbox(settings=None, index=0, extra_env={"RAPIDALERT_CONFIG_DIR": str(settings_dir)})
+    assert run.returncode == 1
+    assert run.calls_of("docker") == [] and run.calls_of("python3") == []
+    assert "may not contain a quote or a backslash" in run.stderr
 
 
 def test_readable_settings_without_keys_use_other_fallbacks(case_runs):
