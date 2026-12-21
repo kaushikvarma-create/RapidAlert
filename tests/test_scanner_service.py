@@ -1222,8 +1222,9 @@ def test_service_module_imports_nothing_from_the_rest_of_the_backend():
 
 def test_importing_the_scanner_loads_nothing_of_the_application_beyond_the_package_root():
     """The scanner's files import nothing of the backend. Python still imports the parent package
-    `backend` first; this pins what that brings along, so that nobody is surprised by more
-    (the web framework, the camera pipeline, the application itself) when the command line is used."""
+    `backend` first; this pins what that brings along (since step 8: nothing), so that nobody is
+    surprised by more (the web framework, the camera pipeline, the application itself) when the
+    command line is used."""
     code = ("import sys, json\n"
             "import backend.scanner\n"
             "import backend.scanner.__main__\n"
@@ -1234,7 +1235,6 @@ def test_importing_the_scanner_loads_nothing_of_the_application_beyond_the_packa
     assert done.returncode == 0, done.stderr[-2000:]
     loaded = set(json.loads(done.stdout.strip().splitlines()[-1]))
     outside = {name for name in loaded if not name.startswith("backend.scanner")}
-    assert outside == {"backend", "backend.core", "backend.core.config", "backend.core.env",
-                       "backend.core.error_tracker"}, sorted(outside)
+    assert outside == {"backend"}, sorted(outside)
     described = (pathlib.Path(service_module.__file__).parent / "__main__.py").read_text(encoding="utf-8")
     assert "backend/__init__.py" in described                       # the command's own text says so

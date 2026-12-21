@@ -10,14 +10,11 @@ attached to. A login is taken from the environment only (never from the
 command line, where it would show in the process list), and only the public
 form of the job is printed - that form holds no login.
 
-One thing of the application does run, before any line of the scanner: the
-scanner is a sub-package of `backend`, and Python imports a package before
-its sub-packages. `backend/__init__.py` loads the application's settings
-(reads config/system.json and .env, makes sure the data folders exist) and
-opens the error log database. The scanner uses none of it, the web framework
-and the camera pipeline are not loaded, and nothing is started; but the
-command is not a process that never looked at the application's files.
-(tests/test_scanner_service.py pins exactly which modules get loaded.)
+The scanner is a sub-package of `backend`, and Python imports a package before
+its sub-packages; `backend/__init__.py` holds only the version string, so
+nothing of the application is loaded or run: no settings, no error log, no web
+framework, no camera pipeline. (tests/test_scanner_service.py pins exactly
+which modules get loaded.)
 """
 from __future__ import annotations
 

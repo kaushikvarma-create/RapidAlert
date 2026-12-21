@@ -16,7 +16,6 @@ import time
 from pathlib import Path
 from typing import List, Optional, Union
 
-import cv2
 import numpy as np
 
 from backend.core.config import CLIPS_DIR
@@ -31,8 +30,7 @@ class ClipRecorder:
         max_total_mb: int = 1024,
         default_fps: float = 2.0,
     ):
-        self.clips_dir = Path(clips_dir)
-        self.clips_dir.mkdir(parents=True, exist_ok=True)
+        self.clips_dir = Path(clips_dir)          # made by create_clip, not when the recorder is built
         self.max_clips = max_clips
         self.max_total_mb = max_total_mb
         self.default_fps = default_fps
@@ -50,6 +48,7 @@ class ClipRecorder:
         Synchronously (or inside thread worker) stitches frames into an MP4 clip.
         Returns the web-accessible relative URL (e.g. '/clips/<event_id>.mp4') or None.
         """
+        import cv2      # loaded on first use, so importing this module stays light
         if not frames or len(frames) < 2:
             return None
 
@@ -61,6 +60,7 @@ class ClipRecorder:
         fps_val = fps or self.default_fps
 
         try:
+            self.clips_dir.mkdir(parents=True, exist_ok=True)
             # 1. Decode / prepare numpy frames
             np_frames: List[np.ndarray] = []
             for item in frames:

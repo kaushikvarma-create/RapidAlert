@@ -278,6 +278,10 @@ PURE_CALLS = frozenset({
     "object", "frozenset", "set", "dict", "tuple", "list", "str", "int", "float", "bool", "bytes",
     "len", "sorted", "min", "max", "range",
     "threading.Lock", "threading.RLock", "threading.Event", "threading.local",
+    # the path resolver's locations (backend/core/paths.py): computed on first ask, nothing is created
+    "paths.code_root", "paths.backend_dir", "paths.frontend_dir", "paths.scripts_dir", "paths.templates_dir",
+    "paths.config_dir", "paths.data_dir", "paths.log_dir", "paths.env_file", "paths.clips_dir",
+    "paths.database_path", "paths.run_dir", "paths.mediamtx_bin", "paths.mediamtx_yml",
 })
 
 

@@ -10,7 +10,6 @@ import time
 import subprocess
 from typing import Optional, Tuple
 import numpy as np
-import cv2
 
 from backend.core.config import DEFAULT_FRAME_WIDTH, DEFAULT_FRAME_HEIGHT, INGEST_FPS
 from backend.core.error_tracker import error_tracker
@@ -183,6 +182,7 @@ class NvidiaStreamCapture:
         return self._opened and self._pipeline is not None
 
     def read(self, timeout_sec: float = 1.0) -> Tuple[bool, Optional[np.ndarray]]:
+        import cv2      # loaded on first use, so importing this module stays light
         if not self.isOpened():
             return False, None
 

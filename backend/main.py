@@ -32,16 +32,19 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-# ── Path setup ─────────────────────────────────────────────────────
-# Ensure both backend root and rapidalert root are in python path
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(Path(__file__).parent))
-sys.path.insert(0, str(ROOT))
-
 # Stop here, before any service is built, when another backend already runs or a test run imports this
 # module: building the services opens every camera stream (see backend/app/guard.py).
 from backend.app.guard import ensure_single_instance
 ensure_single_instance()
+
+# ── Path setup ─────────────────────────────────────────────────────
+# Ensure both backend root and rapidalert root are in python path; the folders come from the
+# resolver (backend/core/paths.py, re-exported by config). The runtime folders are made here, now
+# that this is the only backend: importing a module no longer makes them.
+from backend.core.config import paths
+sys.path.insert(0, str(paths.backend_dir()))
+sys.path.insert(0, str(paths.code_root()))
+paths.ensure_runtime_dirs()
 
 # Centralized configuration & error tracking
 from backend.core.config import (
@@ -65,6 +68,7 @@ from backend.core.config import (
     config_manager,
 )
 from backend.core.error_tracker import error_tracker
+error_tracker.init()        # log handlers, folders and the error_logs table, as importing the package did before
 from backend.core import env as env_file
 from backend.core.config import load_scanner_config
 
@@ -1626,8 +1630,8 @@ def api_get_report_pdf(report_id: int):
     if not row or not row["pdf_path"]:
         raise HTTPException(status_code=404, detail="Report record not found")
     
-    pdf_p = Path(row["pdf_path"])
-    if not pdf_p.exists():
+    pdf_p = paths.resolve_stored(row["pdf_path"])      # also finds a PDF that moved with the data folder
+    if pdf_p is None:
         raise HTTPException(status_code=404, detail="Report PDF file not found on disk")
     
     return FileResponse(

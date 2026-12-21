@@ -5,7 +5,3 @@
 # this file only shrinks and is empty after step 8.
 # Rewritten with: python3 -m tests.architecture.test_import_side_effects --regenerate
 # A baseline may be rewritten only in a commit that carries the owner's sign-off.
-database | backend/core/error_tracker.py
-mkdir | backend/core/config.py
-mkdir | backend/core/error_tracker.py
-open-for-write | backend/core/error_tracker.py

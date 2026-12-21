@@ -567,7 +567,7 @@ class TestCameraChecks(unittest.TestCase):
 
     def test_stale_camera_is_warned_about_once_and_then_hourly(self):
         self.ages["CAM0"] = 40.0
-        for minute in range(0, 61):
+        for minute in range(0, 60):      # minute 60 would sit exactly on the 3600 s edge: float rounding decides
             self.w._check_cameras(self.t0 + 1000 + 60 * minute)
         self.assertEqual(self.warned(), ["CAM0"])                       # not once a minute
         self.w._check_cameras(self.t0 + 1000 + 3601)

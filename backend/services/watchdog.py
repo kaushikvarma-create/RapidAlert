@@ -22,12 +22,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional, Callable
 
-from backend.core.config import DATABASE_PATH, ROOT_DIR
+from backend.core import paths
+from backend.core.config import DATABASE_PATH
 from backend.core.error_tracker import error_tracker
 from backend.services.container_manager import ContainerManager, container_manager
 from backend.services.watchdog_emailer import WatchdogEmailer
-
-_PROJECT_ROOT = os.path.realpath(str(ROOT_DIR))
 
 
 class SystemWatchdog:
@@ -232,7 +231,7 @@ class SystemWatchdog:
 
                 # Only processes started from this project directory can be "ours".
                 try:
-                    in_project = os.path.realpath(os.readlink(f"{p_dir}/cwd")).startswith(_PROJECT_ROOT)
+                    in_project = paths.is_inside(os.readlink(f"{p_dir}/cwd"), paths.code_root())
                 except OSError:
                     in_project = False
 

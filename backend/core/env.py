@@ -26,9 +26,9 @@ import urllib.parse
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from backend.core.config import ROOT_DIR
+from backend.core import paths
 
-ENV_PATH = ROOT_DIR / ".env"
+ENV_PATH = paths.env_file()
 
 _lock = threading.Lock()
 _cache: Dict[str, Tuple[float, Dict[str, str]]] = {}

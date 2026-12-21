@@ -23,10 +23,10 @@ from pathlib import Path
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any, List, Tuple
 
-import weasyprint
 from jinja2 import Environment
 
 from backend.core import env as env_file
+from backend.core import paths
 from backend.core.config import DATABASE_PATH, SYSTEM_CONFIG_PATH, CAMERAS_CONFIG_PATH, DEFAULT_VLM_MODEL
 from backend.core.error_tracker import error_tracker
 from backend.core.shutdown_logger import log_system_event
@@ -50,7 +50,7 @@ REPORT_CATCHUP_MIN = 10   # a slot can still be served this many minutes late (e
 # report_title, report_site_logo, report_provider_logo).
 DEFAULT_SITE_NAME = "Alekhya Rise"
 DEFAULT_PROVIDER_NAME = "Clove Technologies"
-ASSETS_DIR = Path(__file__).resolve().parent.parent / "templates" / "assets"
+ASSETS_DIR = paths.templates_dir() / "assets"
 
 
 class ReportingService:
@@ -884,7 +884,7 @@ class ReportingService:
         written_summary = self._plain_summary(written_summary_marked)
 
         # Render PDF via Jinja2 + WeasyPrint
-        template_file = Path(__file__).resolve().parent.parent / "templates" / "report_template.html"
+        template_file = paths.templates_dir() / "report_template.html"
         if not template_file.exists():
             raise FileNotFoundError(f"Report template not found at {template_file}")
 
@@ -928,6 +928,7 @@ class ReportingService:
         pdf_filename = f"{site_slug}_Site_Report_{now.strftime('%Y%m%d_%H%M%S')}.pdf"
         output_pdf_path = self.reports_dir / pdf_filename
 
+        import weasyprint      # loaded on first use: importing it runs library look-ups (ldconfig, gcc)
         weasyprint.HTML(string=html_content).write_pdf(str(output_pdf_path))
         self._explicit_link_targets(output_pdf_path)
         print(f"[ReportService] ✅ Executive PDF report compiled: {output_pdf_path}")

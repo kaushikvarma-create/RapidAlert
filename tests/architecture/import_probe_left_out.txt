@@ -4,30 +4,4 @@
 # this file only shrinks; a module that leaves it is probed.
 # Rewritten with: python3 -m tests.architecture.test_import_side_effects --regenerate
 # A baseline may be rewritten only in a commit that carries the owner's sign-off.
-backend.services  # loads torch through backend/services/scene_trigger.py
-backend.services.alert_engine  # loads torch through backend/services/scene_trigger.py
-backend.services.auth_service  # loads torch through backend/services/scene_trigger.py
-backend.services.blackbox  # loads torch through backend/services/scene_trigger.py
-backend.services.camera_manager  # loads torch through backend/services/scene_trigger.py
-backend.services.clip_recorder  # loads torch through backend/services/scene_trigger.py
-backend.services.clip_service  # loads torch through backend/services/scene_trigger.py
-backend.services.container_manager  # loads torch through backend/services/scene_trigger.py
-backend.services.diagnostics  # loads torch through backend/services/scene_trigger.py
-backend.services.frame_store  # loads torch through backend/services/scene_trigger.py
-backend.services.mediamtx_service  # loads torch through backend/services/scene_trigger.py
-backend.services.metrics_monitor  # loads torch through backend/services/scene_trigger.py
-backend.services.network_service  # loads torch through backend/services/scene_trigger.py
-backend.services.nvidia_ingest  # loads torch through backend/services/scene_trigger.py
-backend.services.priority_queue  # loads torch through backend/services/scene_trigger.py
-backend.services.prompt_manager  # loads torch through backend/services/scene_trigger.py
-backend.services.reporting_service  # loads torch through backend/services/scene_trigger.py
-backend.services.result_store  # loads torch through backend/services/scene_trigger.py
 backend.services.scene_trigger  # loads torch through backend/services/scene_trigger.py
-backend.services.scheduler  # loads torch through backend/services/scene_trigger.py
-backend.services.service_request  # loads torch through backend/services/scene_trigger.py
-backend.services.storage  # loads torch through backend/services/scene_trigger.py
-backend.services.vlm_client  # loads torch through backend/services/scene_trigger.py
-backend.services.watchdog  # loads torch through backend/services/scene_trigger.py
-backend.services.watchdog_emailer  # loads torch through backend/services/scene_trigger.py
-backend.services.whatsapp_notifier  # loads torch through backend/services/scene_trigger.py
-backend.services.ws_manager  # loads torch through backend/services/scene_trigger.py

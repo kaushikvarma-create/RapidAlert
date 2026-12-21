@@ -14,13 +14,14 @@ from typing import Any, Dict, List, Optional
 import httpx
 import yaml
 
-from backend.core.config import ROOT_DIR, CAMERAS_CONFIG_PATH
+from backend.core import paths
+from backend.core.config import CAMERAS_CONFIG_PATH
 from backend.core.error_tracker import error_tracker
 from backend.core import env as env_file
 
-STREAM_DIR = ROOT_DIR / "stream"
-MEDIAMTX_BIN = STREAM_DIR / "mediamtx"
-MEDIAMTX_YML = STREAM_DIR / "mediamtx.yml"
+STREAM_DIR = paths.run_dir()
+MEDIAMTX_BIN = paths.mediamtx_bin()
+MEDIAMTX_YML = paths.mediamtx_yml()
 MEDIAMTX_API_URL = "http://127.0.0.1:9997"
 MEDIAMTX_HLS_PORT = 8888
 
@@ -34,11 +35,12 @@ def get_safe_cam_slug(cam_name: str) -> str:
 
 
 class MediaMTXService:
-    def __init__(self, root_dir: Path = ROOT_DIR):
-        self.root_dir = root_dir
-        self.stream_dir = root_dir / "stream"
-        self.bin_path = self.stream_dir / "mediamtx"
-        self.yml_path = self.stream_dir / "mediamtx.yml"
+    def __init__(self, stream_dir: Path = STREAM_DIR, bin_path: Path = MEDIAMTX_BIN, yml_path: Path = MEDIAMTX_YML,
+                 scripts_dir: Optional[Path] = None):
+        self.stream_dir = stream_dir                  # its settings and live_sources.json
+        self.bin_path = bin_path
+        self.yml_path = yml_path
+        self.scripts_dir = scripts_dir or paths.scripts_dir()
         self._process: Optional[subprocess.Popen] = None
         self._lock = threading.Lock()
         self._is_running = False
@@ -60,7 +62,7 @@ class MediaMTXService:
             # It hardware-transcodes the camera's H.265 to H.264 so WebRTC can carry it.
             live_sources[f"{slug}_live"] = url
             paths_config[f"{slug}_live"] = {
-                "runOnDemand": str(self.root_dir / "scripts" / "stream_transcode.sh"),
+                "runOnDemand": str(self.scripts_dir / "stream_transcode.sh"),
                 "runOnDemandRestart": True,
                 "runOnDemandStartTimeout": "15s",
                 "runOnDemandCloseAfter": "10s",

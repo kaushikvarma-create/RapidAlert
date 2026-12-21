@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Dict, Any, List, Tuple
 
+from backend.core import paths
 from backend.core.config import SYSTEM_CONFIG_PATH
 from backend.core.error_tracker import error_tracker
 
@@ -403,7 +404,7 @@ class ContainerManager:
         # The launch command is defined once, in scripts/start_vllm.sh, and shared with run.sh.
         # (It used to be written out here as well and had drifted from the launcher's copy.)
         # The script removes any existing container of this name and starts a fresh one.
-        cmd = [str(self.config_path.parent.parent / "scripts" / "start_vllm.sh"), str(index)]
+        cmd = [str(paths.scripts_dir() / "start_vllm.sh"), str(index)]
 
         now = time.monotonic()
         self._restart_history.setdefault(cname, deque()).append(now)

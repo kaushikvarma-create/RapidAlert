@@ -20,6 +20,9 @@ Where an error is kept, in the order it is written:
 
 Under a test run (pytest, or RAPIDALERT_TESTING=1) all three go to a temporary folder: tests
 used to write made-up errors into the real log and, through clear(), empty the real table.
+
+Importing this module opens and creates nothing: the log handlers, the folders and the table are
+set up by init(), which the first recorded error calls (the backend calls it at start).
 """
 from __future__ import annotations
 
@@ -38,16 +41,11 @@ import threading
 import time
 import traceback
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from backend.core.config import DATABASE_PATH, LOGS_DIR
+from backend.core import paths
 
 UNDER_TEST = os.environ.get("RAPIDALERT_TESTING") == "1" or "pytest" in sys.modules
-if UNDER_TEST:
-    _TEST_DIR = Path(tempfile.mkdtemp(prefix="rapidalert-test-errors-"))
-    ERROR_LOGS_DIR, ERROR_DB_PATH = _TEST_DIR, _TEST_DIR / "errors.db"
-else:
-    ERROR_LOGS_DIR, ERROR_DB_PATH = LOGS_DIR, DATABASE_PATH
 
 ERRORS_LOG_MAX_BYTES = 20 * 1024 * 1024
 JOURNAL_MAX_BYTES = 50 * 1024 * 1024
@@ -56,29 +54,50 @@ JOURNAL_FSYNC_MIN_GAP_SEC = 0.2      # in a storm of errors, force to disk at mo
 CONTEXT_MAX_AGE_SEC = 2.0
 _PROCESS_STARTED = time.time()
 
-# Set up file and console logger for system errors
+# File and console logger for system errors; its handlers are added by _setup_logger().
 logger = logging.getLogger("rapidalert.errors")
-logger.setLevel(logging.INFO)
 
-if not logger.handlers:
-    _formatter = logging.Formatter(
-        "[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
-    # Console handler
-    _ch = logging.StreamHandler(sys.stdout)
-    _ch.setFormatter(_formatter)
-    logger.addHandler(_ch)
+_setup_lock = threading.RLock()
+_test_dir: Optional[Path] = None
 
-    # File handler in logs/
-    try:
-        ERROR_LOGS_DIR.mkdir(parents=True, exist_ok=True)
-        _fh = logging.handlers.RotatingFileHandler(
-            ERROR_LOGS_DIR / "errors.log", maxBytes=ERRORS_LOG_MAX_BYTES, backupCount=5, encoding="utf-8")
-        _fh.setFormatter(_formatter)
-        logger.addHandler(_fh)
-    except Exception as _e:
-        print(f"[ErrorTracker] ⚠️ errors.log cannot be opened ({type(_e).__name__}: {_e}); errors go to the console and errors.jsonl only")
+
+def error_locations() -> Tuple[Path, Path]:
+    """(folder of errors.log and errors.jsonl, database): logs/ and the main database; under a
+    test run a temporary folder, made when first asked."""
+    global _test_dir
+    if not UNDER_TEST:
+        return paths.log_dir(), paths.database_path()
+    with _setup_lock:
+        if _test_dir is None:
+            _test_dir = Path(tempfile.mkdtemp(prefix="rapidalert-test-errors-"))
+        return _test_dir, _test_dir / "errors.db"
+
+
+def _setup_logger() -> None:
+    """Console and errors.log handlers, once per process (what importing this module used to do)."""
+    with _setup_lock:
+        logger.setLevel(logging.INFO)
+        if logger.handlers:
+            return
+        formatter = logging.Formatter(
+            "[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+        )
+        # Console handler
+        console = logging.StreamHandler(sys.stdout)
+        console.setFormatter(formatter)
+        logger.addHandler(console)
+
+        # File handler in logs/
+        try:
+            logs_dir = error_locations()[0]
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            file_handler = logging.handlers.RotatingFileHandler(
+                logs_dir / "errors.log", maxBytes=ERRORS_LOG_MAX_BYTES, backupCount=5, encoding="utf-8")
+            file_handler.setFormatter(formatter)
+            logger.addHandler(file_handler)
+        except Exception as e:
+            print(f"[ErrorTracker] ⚠️ errors.log cannot be opened ({type(e).__name__}: {e}); errors go to the console and errors.jsonl only")
 
 
 @dataclasses.dataclass
@@ -107,9 +126,12 @@ class ErrorTracker:
     Ensures no exception is bypassed without visibility into its location and effect.
     """
 
-    def __init__(self, db_path: Path = ERROR_DB_PATH, maxlen: int = 300, journal_path: Optional[Path] = None):
-        self.db_path = db_path
-        self.journal_path = Path(journal_path) if journal_path else ERROR_LOGS_DIR / "errors.jsonl"
+    def __init__(self, db_path: Optional[Path] = None, maxlen: int = 300, journal_path: Optional[Path] = None):
+        """Without db_path the tracker uses error_locations() and is set up by init() on first use;
+        a tracker given its own database is set up at once."""
+        self._db_path = db_path
+        self._journal_path = Path(journal_path) if journal_path else None
+        self._ready = False
         self._records: collections.deque[ErrorRecord] = collections.deque(maxlen=maxlen)
         self._lock = threading.Lock()
         self._broadcast_fn: Optional[Callable] = None
@@ -123,7 +145,35 @@ class ErrorTracker:
         self._context_fn: Optional[Callable[[], Dict[str, Any]]] = None
         self._context_cache: Dict[str, Any] = {}
         self._context_at = 0.0
-        self._init_db()
+        if db_path is not None:
+            self.init()
+
+    @property
+    def db_path(self) -> Path:
+        return self._db_path if self._db_path is not None else error_locations()[1]
+
+    @db_path.setter
+    def db_path(self, value: Path) -> None:
+        self._db_path = value
+
+    @property
+    def journal_path(self) -> Path:
+        return self._journal_path if self._journal_path is not None else error_locations()[0] / "errors.jsonl"
+
+    @journal_path.setter
+    def journal_path(self, value: Path) -> None:
+        self._journal_path = Path(value)
+
+    def init(self) -> None:
+        """Sets up the log handlers, the folders and the error_logs table; once, safe to call again."""
+        if self._ready:
+            return
+        with _setup_lock:
+            if self._ready:
+                return
+            _setup_logger()
+            self._init_db()
+            self._ready = True
 
     def set_context_provider(self, fn: Callable[[], Dict[str, Any]]) -> None:
         """A function returning the state of the machine and the application right now. Its
@@ -273,6 +323,7 @@ class ErrorTracker:
         """
         Record a caught exception with its origin and operational downstream effect.
         """
+        self.init()
         with self._lock:
             self._seq += 1
             seq = self._seq
@@ -299,7 +350,7 @@ class ErrorTracker:
                 func_name = frame.f_code.co_name
             # Keep relative path for readability
             try:
-                filename = os.path.relpath(full_file, os.getcwd())
+                filename = os.path.relpath(full_file, str(paths.code_root()))
             except ValueError:
                 filename = os.path.basename(full_file)
         else:
@@ -404,6 +455,7 @@ class ErrorTracker:
         """
         Record a system error that is not raised as a Python exception.
         """
+        self.init()
         with self._lock:
             self._seq += 1
             seq = self._seq
@@ -576,6 +628,7 @@ class ErrorTracker:
 
     def clear(self) -> None:
         """Clear errors from memory and SQLite (the dashboard's list). errors.log and errors.jsonl keep everything."""
+        self.init()
         with self._lock:
             self._records.clear()
             self._unsaved.clear()

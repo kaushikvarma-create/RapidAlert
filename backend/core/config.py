@@ -15,26 +15,25 @@ from pydantic import BaseModel, ConfigDict, Field
 #  Filesystem Paths
 # ══════════════════════════════════════════════════════════════════════
 
-# ROOT is the RapidAlert project base directory
-ROOT_DIR = Path(__file__).resolve().parent.parent.parent
-BACKEND_DIR = ROOT_DIR / "backend"
-CONFIG_DIR = ROOT_DIR / "config"
-DATA_DIR = ROOT_DIR / "data"
-FRONTEND_DIR = ROOT_DIR / "frontend"
-LOGS_DIR = ROOT_DIR / "logs"
+# Every location comes from backend/core/paths.py; these names stay for the modules that import them.
+from backend.core import paths
+
+ROOT_DIR = paths.code_root()
+BACKEND_DIR = paths.backend_dir()
+CONFIG_DIR = paths.config_dir()
+DATA_DIR = paths.data_dir()
+FRONTEND_DIR = paths.frontend_dir()
+LOGS_DIR = paths.log_dir()
 
 SYSTEM_CONFIG_PATH = CONFIG_DIR / "system.json"
 CAMERAS_CONFIG_PATH = CONFIG_DIR / "cameras.json"
 PROMPTS_CONFIG_PATH = CONFIG_DIR / "prompts.json"
 SCANNER_CONFIG_PATH = CONFIG_DIR / "scanner.json"
-DATABASE_PATH = DATA_DIR / "analyses.db"
-CLIPS_DIR = DATA_DIR / "clips"
+DATABASE_PATH = paths.database_path()
+CLIPS_DIR = paths.clips_dir()
 
-
-# Ensure runtime directories exist
-DATA_DIR.mkdir(parents=True, exist_ok=True)
-CLIPS_DIR.mkdir(parents=True, exist_ok=True)
-LOGS_DIR.mkdir(parents=True, exist_ok=True)
+# The runtime folders (data/, data/clips/, logs/) are made by paths.ensure_runtime_dirs(), called by
+# the backend at start; importing this module creates nothing.
 
 
 # ══════════════════════════════════════════════════════════════════════

@@ -12,8 +12,6 @@ import time
 from pathlib import Path
 from typing import Dict, Optional
 
-import cv2
-
 os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|framedrop;1|max_delay;0|timeout;2000000"
 
 from backend.services.frame_store import FrameStore
@@ -50,6 +48,7 @@ class CameraThread(threading.Thread):
         self.connected_mode = "OFFLINE"
 
     def run(self) -> None:
+        import cv2      # loaded on first use, so importing this module stays light
         nvdec_consecutive_failures = 0
         MAX_NVDEC_RETRIES = 2
         last_nvdec_upgrade_attempt = time.monotonic()

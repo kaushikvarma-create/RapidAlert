@@ -1,15 +1,9 @@
 """
 RapidAlert Backend Package
 High-Speed Hybrid VLM Surveillance Engine for NVIDIA Jetson Thor.
+
+Importing the package does nothing else: import the module you need (backend.core.config,
+backend.core.error_tracker, ...).
 """
-from backend.core.config import config_manager, SystemConfig
-from backend.core.error_tracker import error_tracker, ErrorRecord
 
 __version__ = "2.0.0"
-
-__all__ = [
-    "config_manager",
-    "SystemConfig",
-    "error_tracker",
-    "ErrorRecord",
-]

@@ -2,6 +2,7 @@
 import json
 import time
 
+from backend.core import paths
 from backend.services import blackbox as bb
 from backend.services.blackbox import BlackBox
 
@@ -86,6 +87,7 @@ def test_only_one_recorder_writes_at_a_time(tmp_path, capsys):
 
 
 def test_reading_carries_the_boards_own_flags():
+    paths.ensure_runtime_dirs()                        # the backend makes the data folder at start; the disk reading looks at it
     bb.read_sample()
     s = bb.read_sample()                               # the second reading has processor use
     assert isinstance(s["alarms"], list)
