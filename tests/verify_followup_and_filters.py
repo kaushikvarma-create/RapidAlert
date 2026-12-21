@@ -1,14 +1,18 @@
 import json
+import sys
 import urllib.request
 import urllib.parse
 import time
+
+sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.dirname(__import__("os").path.abspath(__file__))))
+from backend.core import env as env_file  # noqa: E402
 
 BASE_URL = "http://localhost:7000"
 
 def get_auth_headers():
     login_req = urllib.request.Request(
         f"{BASE_URL}/api/auth/login",
-        data=json.dumps({"username": "admin", "password": "admin123"}).encode(),
+        data=json.dumps({"username": "admin", "password": env_file.get("ADMIN_INITIAL_PASSWORD")}).encode(),
         headers={"Content-Type": "application/json"},
         method="POST"
     )

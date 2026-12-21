@@ -13,7 +13,7 @@ RapidAlert watches RTSP cameras on a single **NVIDIA Jetson AGX Thor**. A small 
 
 This document is the overview and operations guide. For how each part works inside, see [docs/technical_deep_dive.md](docs/technical_deep_dive.md).
 
-> **Last checked against the code: 2026-12-18.** Numbers quoted as "measured" come from the site deployment on 2026-11-21 (24 cameras) unless another date is given.
+> **Last checked against the code: 2026-12-21.** Numbers quoted as "measured" come from the site deployment on 2026-11-21 (24 cameras) unless another date is given.
 
 ---
 
@@ -333,12 +333,14 @@ Cameras live in `config/cameras.json`; any number is supported and nothing is ti
 
 | Field | Meaning |
 | :--- | :--- |
-| `name`, `url`, `enabled` | identity and RTSP address |
+| `name`, `url`, `enabled` | identity and RTSP address. The login is not written in the file: `rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.8:554/...` takes it from [`.env`](#env-credentials) when the stream is opened |
 | `heartbeat_sec` | routine-check interval for this camera |
 | `major_threshold`, `minor_threshold` | drift thresholds for this camera (optional) |
 | `normal_context`, `night_context`, `night_context_enabled` | what is normal in this view, by day and by night |
 | `severe_incidents`, `low_incidents` | checklist A (priority threats) and checklist B (routine) |
 | `priority` | a label saved with the camera (`normal`, `high`, `critical`); the scheduler does not use it |
+
+An address typed in the dashboard may carry the login as usual; when it is the one in `.env`, the file gets `${CAMERA_USERNAME}:${CAMERA_PASSWORD}` in its place. A camera with a different login keeps it in its address (or uses names of its own, such as `${GATE_CAMERA_PASSWORD}`, added to `.env`: any `${NAME}` in an address is filled in from there). An address without a login is opened without one.
 
 **Scanner** (`backend/services/rtsp_scanner.py`, dashboard: *Scan Cameras*):
 * Suggests the Thor's own network first. Accepts a network (`192.168.1.0/24`), a single address, or a short form such as `192.168.1`. Refuses anything larger than a /22.
@@ -501,7 +503,6 @@ All in `config/`. The dashboard's settings pages edit these files (admin login n
   "network": {
     "hotspot_mode": "auto",
     "hotspot_ssid": "<hotspot name>",
-    "hotspot_password": "<set locally>",
     "wifi_interface": "wlP1p1s0",
     "ethernet_interface": "enP2p1s0",
     "wifi_client_ssid": "<pinned Wi-Fi, or empty>"
@@ -528,11 +529,14 @@ Optional keys read with defaults: `reporting_enabled`, `report_windows_hours`, `
 
 ### `.env` (credentials)
 
-Credentials and phone numbers live in one file, `.env`, in the project folder. It is listed in `.gitignore` and is never committed; `.env.example` (in git) lists the names without values. `backend/core/env.py` reads it again whenever it changes, so an edit needs no restart. A variable set in the process environment wins over the file.
+Every password, token and phone number lives in one file, `.env`, in the project folder; none is in the code or in `config/*.json`. It is listed in `.gitignore` and is never committed; `.env.example` (in git) lists the names without values. `backend/core/env.py` reads it again whenever it changes, so an edit needs no restart. A variable set in the process environment wins over the file.
 
 | Name | Used for |
 | :--- | :--- |
 | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_RECIPIENTS` | WhatsApp alerts |
+| `CAMERA_USERNAME`, `CAMERA_PASSWORD` | the login the cameras share, written exactly as it stands in an RTSP address (a special character percent-encoded, e.g. `%40` for `@`). `config/cameras.json` refers to them as `${CAMERA_USERNAME}:${CAMERA_PASSWORD}` |
+| `HOTSPOT_PASSWORD` | password of the Thor's own Wi-Fi hotspot, at least 8 characters. Changing it in the dashboard (Network) writes it here; without one the hotspot profile is left as it is |
+| `ADMIN_INITIAL_PASSWORD` | password of the `admin` account when it is first created (a database without an admin). If it is not set, a random one is made and written here. Changing the password in the dashboard does not change this line; it then no longer opens anything |
 | `MAIL_SENDER_PASSWORD` | Google app password of the account that sends the mails. Set it with `python3 scripts/mail_setup.py`, which tries the sign-in first and sends no mail; `--check` tries the saved one |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | video clip export to S3, and the pictures and clips of service requests (`media_bucket`) |
 | `SERVICE_REQUEST_AUTHORIZATION` | sent as the `Authorization` header to the service-request and media-upload endpoints (optional; not used when `login_url` is set) |
@@ -540,7 +544,11 @@ Credentials and phone numbers live in one file, `.env`, in the project folder. I
 | `SERVICE_REQUEST_LOGIN_KEY` | the fixed key the system's login page encrypts with; used only by that script |
 | `CLIPS_HTTP_AUTHORIZATION` | video clip export over HTTP (optional) |
 
-On a new machine: copy `.env.example` to `.env` and fill it in. Without `MAIL_SENDER_PASSWORD` no mail is sent. The camera logins are not in `.env` yet; they are in `config/cameras.json`.
+On a new machine: copy `.env.example` to `.env` and fill it in. Without `MAIL_SENDER_PASSWORD` no mail is sent; without the camera login no stream opens (the log names the camera); without `HOTSPOT_PASSWORD` no hotspot is set up.
+
+What is *not* in `.env`: the mail addresses that reports and fault mails go to (`config/system.json`), and the names of the site and its cameras. `tests/test_secrets_in_env.py` fails if a file in git holds an address with a login in it.
+
+Moving a password out of the files does not take it out of the repository's history. A password that was ever committed has to be changed where it is used (the cameras or recorder, the hotspot, the dashboard, the mail account) to be private again.
 
 > [!NOTE]
 > Site-specific wording (what kind of site this is, what is normal there) belongs in `prompts.json` and the camera contexts, which operators can edit. It is never hard-coded in the Python code.
@@ -599,7 +607,7 @@ Admin routes need the bearer token from `POST /api/auth/login` (sessions last 24
 | `WS` | `/ws` | live results, alerts, drift and stream state | |
 
 > [!WARNING]
-> Several routes that change things are **not** behind the admin login (report generation, model probe, process sweep), and a default admin account is created on first start. Treat the dashboard as trusted-network only, and change the admin password from the dashboard.
+> Several routes that change things are **not** behind the admin login (report generation, model probe, process sweep), and an `admin` account is created on first start with the password `ADMIN_INITIAL_PASSWORD` from `.env`. Treat the dashboard as trusted-network only, and change the admin password from the dashboard (Settings).
 
 ---
 

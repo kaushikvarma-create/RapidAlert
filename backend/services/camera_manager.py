@@ -26,6 +26,7 @@ from backend.core.config import (
     DEFAULT_FRAME_HEIGHT,
 )
 from backend.core.error_tracker import error_tracker
+from backend.core import env as env_file
 
 
 class CameraThread(threading.Thread):
@@ -192,6 +193,10 @@ class CameraManager:
         with self._lock:
             return [dict(c) for c in self._config]
 
+    def config_for_file(self) -> list[dict]:
+        """The camera list as it is written to cameras.json: the login kept in .env is not in it."""
+        return [dict(c, url=env_file.hide_login(c.get("url", ""))) for c in self.get_config()]
+
     def get_cam(self, name: str) -> Optional[dict]:
         self.sync()
         with self._lock:
@@ -222,6 +227,13 @@ class CameraManager:
                 severity="ERROR",
             )
             return False
+
+        # The file holds ${CAMERA_USERNAME}:${CAMERA_PASSWORD} where the login goes; the values
+        # are in .env. In memory every address is complete, as the streams need it.
+        for c in cameras:
+            c["url"] = env_file.expand(c.get("url", ""))
+            if "${" in str(c["url"]):
+                print(f"[CamMgr] ⚠️ {c.get('name')}: the address names a value that is not in .env; the stream cannot open")
 
         with self._lock:
             self._config = cameras
@@ -255,7 +267,9 @@ class CameraManager:
     def update_camera(self, cam: dict) -> None:
         """Upsert a single camera (add or replace)."""
         name = cam["name"]
-        url = cam.get("url", "")
+        url = env_file.expand(cam.get("url", ""))
+        if url:
+            cam["url"] = url
         enabled = cam.get("enabled", True)
 
         # Update in-memory config list

@@ -8,11 +8,15 @@ The .env file: the one place for credentials and other values that must not be i
 
 get("NAME") returns, in order: the process environment variable if it is set, the value in
 .env, the default. The file is read again whenever it changes, so editing it needs no restart.
+
+A setting file in git can point at a value kept here by writing ${NAME}: expand() puts the
+value in when the setting is used, hide_login() takes a camera login out again when it is saved.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import threading
 from pathlib import Path
 from typing import Dict, Optional, Tuple
@@ -70,6 +74,30 @@ def get(name: str, default: str = "", path: Optional[Path] = None) -> str:
     return load(path).get(name) or default
 
 
+_NAME = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+CAMERA_LOGIN = ("CAMERA_USERNAME", "CAMERA_PASSWORD")     # the login the site's cameras share
+
+
+def expand(text: str, path: Optional[Path] = None) -> str:
+    """Puts the value of every ${NAME} that has one into the text; a name without a value stays as written."""
+    if not isinstance(text, str) or "${" not in text:
+        return text
+    return _NAME.sub(lambda m: get(m.group(1), "", path) or m.group(0), text)
+
+
+def hide_login(url: str, path: Optional[Path] = None) -> str:
+    """
+    A stream address as it is written to a file in git: the login kept here is replaced by
+    ${CAMERA_USERNAME}:${CAMERA_PASSWORD}. Another login, or none, stays as it is.
+    """
+    user, password = (get(name, "", path) for name in CAMERA_LOGIN)
+    login = f"://{user}:{password}@"
+    if not isinstance(url, str) or not user or not password or login not in url:
+        return url
+    return url.replace(login, "://${%s}:${%s}@" % CAMERA_LOGIN, 1)
+
+
 def set_values(updates: Dict[str, str], path: Optional[Path] = None) -> None:
     """
     Writes or replaces KEY=value lines in the file, keeping every other line and comment.
@@ -93,3 +121,5 @@ def set_values(updates: Dict[str, str], path: Optional[Path] = None) -> None:
         f.write("\n".join(out) + "\n")
     os.replace(tmp, path)
     os.chmod(path, 0o600)
+    with _lock:
+        _cache.pop(str(path), None)       # two writes can share one file time; never serve the older one

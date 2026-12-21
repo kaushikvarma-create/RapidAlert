@@ -16,6 +16,7 @@ import yaml
 
 from backend.core.config import ROOT_DIR, CAMERAS_CONFIG_PATH
 from backend.core.error_tracker import error_tracker
+from backend.core import env as env_file
 
 STREAM_DIR = ROOT_DIR / "stream"
 MEDIAMTX_BIN = STREAM_DIR / "mediamtx"
@@ -140,6 +141,8 @@ class MediaMTXService:
                         import json
                         with open(CAMERAS_CONFIG_PATH) as f:
                             cams = json.load(f)
+                        for c in cams:                       # the login is in .env, not in the file
+                            c["url"] = env_file.expand(c.get("url", ""))
                         self.generate_config(cams)
                     except Exception:
                         self.generate_config([])

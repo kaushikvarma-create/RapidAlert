@@ -1,7 +1,7 @@
 # RapidAlert: Architectural & Technical Deep Dive
 ### Engineering reference: hybrid edge VLM surveillance on NVIDIA Jetson AGX Thor
 
-> **Last checked against the code: 2026-12-18.** The [README](../README.md) is the overview and operations guide; this document explains how each part works and why it is built that way. File and function names are given so each statement can be checked.
+> **Last checked against the code: 2026-12-21.** The [README](../README.md) is the overview and operations guide; this document explains how each part works and why it is built that way. File and function names are given so each statement can be checked.
 
 ---
 
@@ -374,8 +374,13 @@ A Wi-Fi network that NetworkManager joined by itself (an old saved one) does not
 ## 14. Security Notes
 
 * Admin passwords are stored as PBKDF2-HMAC-SHA256 (100,000 iterations, 32-byte salt); sessions are random tokens with a 24-hour life, kept in SQLite; 5 failed logins in 60 s lock that client out.
-* A default admin account is created when none exists. Change its password after installation.
-* Some state-changing routes are not behind the admin login (see the README's API table), and camera logins are stored inside the RTSP addresses in `config/cameras.json`. The dashboard is meant for a trusted network.
+* An `admin` account is created when none exists, with the password `ADMIN_INITIAL_PASSWORD` from `.env` (a random one is made and written there if it is not set). While that first password is still in use, `admin` is accepted in its place. Change it after installation.
+* Some state-changing routes are not behind the admin login (see the README's API table), so the dashboard is meant for a trusted network.
+* **No password is in git.** `.env` (ignored by git, mode 600, read by `backend/core/env.py` whenever it changes) holds them all. Three of them are needed by settings files that are in git, and each has one place where it crosses over:
+  * *Camera login.* `config/cameras.json` writes `${CAMERA_USERNAME}:${CAMERA_PASSWORD}` in each address. `CameraManager.sync()` and `update_camera()` call `env.expand()`, so in memory every address is complete and the stream threads, MediaMTX and the scanner work as before; `config_for_file()`, used by the one writer of the file (`_persist_cameras()` in `backend/main.py`), calls `env.hide_login()`. A name without a value is left as written and logged, and the stream does not open.
+  * *Hotspot password.* `ConfigManager.load()` fills `network.hotspot_password` from `HOTSPOT_PASSWORD`; `save()` leaves it out of `system.json` and writes a changed one to `.env`. `ensure_hotspot_profile()` refuses a password shorter than 8 characters, so a missing one can neither open the hotspot nor change a working profile.
+  * *First admin password.* Read once by `AuthService` when the admin table is empty.
+* The dashboard still receives full camera addresses and the hotspot password over `/api/cameras` and `/api/network/status`, as it did; that is one more reason for the trusted network.
 
 ---
 

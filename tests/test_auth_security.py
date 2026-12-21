@@ -3,11 +3,16 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.core import env as env_file
 from backend.services.auth_service import AuthService
 from backend.main import app, auth_service
 
+FIRST = "first-pass-for-tests"          # stands in for ADMIN_INITIAL_PASSWORD of .env
+
+
 @pytest.fixture
-def temp_auth_service():
+def temp_auth_service(monkeypatch):
+    monkeypatch.setenv("ADMIN_INITIAL_PASSWORD", FIRST)
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test_auth.db"
         service = AuthService(db_path)
@@ -18,7 +23,7 @@ def test_auth_service_hashing_and_verification(temp_auth_service):
     assert temp_auth_service.is_configured() is True
     
     # Test valid login
-    ok, token, err = temp_auth_service.authenticate("admin", "admin123")
+    ok, token, err = temp_auth_service.authenticate("admin", FIRST)
     assert ok is True
     assert token is not None
     assert err is None
@@ -35,12 +40,12 @@ def test_auth_service_hashing_and_verification(temp_auth_service):
 
 def test_auth_password_change(temp_auth_service):
     # Change password
-    ok, err = temp_auth_service.change_password("admin", "admin123", "SuperSecure#999")
+    ok, err = temp_auth_service.change_password("admin", FIRST, "SuperSecure#999")
     assert ok is True
     assert err is None
     
     # Old password fails
-    old_ok, _, _ = temp_auth_service.authenticate("admin", "admin123")
+    old_ok, _, _ = temp_auth_service.authenticate("admin", FIRST)
     assert old_ok is False
     
     # New password works
@@ -49,7 +54,7 @@ def test_auth_password_change(temp_auth_service):
     assert new_token is not None
 
 def test_auth_session_revocation(temp_auth_service):
-    ok, token, _ = temp_auth_service.authenticate("admin", "admin123")
+    ok, token, _ = temp_auth_service.authenticate("admin", FIRST)
     assert ok is True
     assert temp_auth_service.validate_session(token) == "admin"
     
@@ -80,8 +85,8 @@ def test_api_auth_and_protected_routes():
     assert "Invalid" in res.json().get("detail", "")
     
     # 4. Login with valid credentials -> 200 + token
-    res = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
-    # Note: if password was changed in db previously or is default admin123
+    res = client.post("/api/auth/login", json={"username": "admin", "password": env_file.get("ADMIN_INITIAL_PASSWORD")})
+    # Note: if password was changed in db previously or is still the first one
     if res.status_code == 200:
         token = res.json().get("token")
         assert token is not None

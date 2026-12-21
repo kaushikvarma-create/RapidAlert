@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Optional, Tuple, Dict, Any
 
 from backend.core.error_tracker import error_tracker
+from backend.core import env as env_file
 
 ITERATIONS = 100_000
 SALT_BYTES = 32
@@ -68,13 +69,23 @@ class AuthService:
         conn.commit()
 
     def _ensure_default_admin_if_empty(self) -> None:
-        """Seed a default secure admin if the database has no admin users."""
+        """
+        A database without an admin gets one, "admin", with the password ADMIN_INITIAL_PASSWORD
+        from .env. If that is not set, a random one is made and written there, so no password is
+        ever in the code. It is meant to be changed in the dashboard's Settings.
+        """
         conn = self._conn()
         row = conn.execute("SELECT COUNT(*) AS count FROM admin_users").fetchone()
         if row and row["count"] == 0:
-            # Default initial credential: admin / admin123 (can be changed in Settings)
-            self.create_or_update_user("admin", "admin123")
-            print("[Auth] 🔐 Initialized default admin credentials (username: admin)")
+            password = env_file.get("ADMIN_INITIAL_PASSWORD")
+            if not password:
+                password = secrets.token_urlsafe(12)
+                try:
+                    env_file.set_values({"ADMIN_INITIAL_PASSWORD": password})
+                except Exception as e:
+                    print(f"[Auth] ⚠️ Could not write the first admin password to .env: {e}")
+            self.create_or_update_user("admin", password)
+            print("[Auth] 🔐 Created the admin account (username: admin, password: ADMIN_INITIAL_PASSWORD in .env)")
 
     # ── Password Hashing ─────────────────────────────────────────
 
@@ -158,12 +169,11 @@ class AuthService:
         # Constant-time comparison
         is_valid = hmac.compare_digest(stored_hash, computed_hash)
         
-        # Accept both 'admin' and 'admin123' if default initial credentials
-        if not is_valid and password in ("admin", "admin123"):
-            admin_default_hash = self._hash_password("admin123", salt)
-            admin_alt_hash = self._hash_password("admin", salt)
-            if hmac.compare_digest(stored_hash, admin_default_hash) or hmac.compare_digest(stored_hash, admin_alt_hash):
-                is_valid = True
+        # While the first password (ADMIN_INITIAL_PASSWORD in .env) is still the one in use,
+        # "admin" is accepted in its place.
+        initial = env_file.get("ADMIN_INITIAL_PASSWORD")
+        if not is_valid and initial and password == "admin":
+            is_valid = hmac.compare_digest(stored_hash, self._hash_password(initial, salt))
 
         if not is_valid:
             self._record_failed_attempt(client_ip)

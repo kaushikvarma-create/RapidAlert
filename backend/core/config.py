@@ -231,7 +231,7 @@ class VLMEndpointConfig(BaseModel):
 
 class NetworkConfig(BaseModel):
     hotspot_ssid: str = "godofthunder"
-    hotspot_password: str = "Cl0vernd@123"
+    hotspot_password: str = ""          # kept in .env as HOTSPOT_PASSWORD, never in system.json
     hotspot_mode: str = "auto"  # "auto", "always_on", "disabled"
     wifi_interface: str = "wlP1p1s0"
     ethernet_interface: str = "enP2p1s0"
@@ -330,6 +330,14 @@ class ConfigManager:
             except Exception as e:
                 print(f"[ConfigManager] ⚠️ Error loading {self.config_path}: {e}")
         
+        # The hotspot password is in .env. A value still in the file (an older file) is used
+        # as it is and moves to .env at the next save.
+        network = data.get("network")
+        if not isinstance(network, dict):
+            network = data["network"] = {}
+        if not network.get("hotspot_password"):
+            network["hotspot_password"] = self._env().get("HOTSPOT_PASSWORD")
+
         # Merge with defaults via Pydantic
         try:
             self._cached_config = SystemConfig(**data)
@@ -338,6 +346,11 @@ class ConfigManager:
             self._cached_config = SystemConfig()
             
         return self._cached_config
+
+    @staticmethod
+    def _env():
+        from backend.core import env        # imported here: env.py itself imports this module
+        return env
 
     def get(self) -> SystemConfig:
         return self._cached_config
@@ -372,7 +385,12 @@ class ConfigManager:
         """Persist current configuration to system.json."""
         try:
             self.config_path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_json(self.config_path, self._cached_config.model_dump())
+            data = self._cached_config.model_dump()
+            # system.json is in git: the hotspot password goes to .env instead.
+            password = (data.get("network") or {}).pop("hotspot_password", "")
+            if password and password != self._env().get("HOTSPOT_PASSWORD"):
+                self._env().set_values({"HOTSPOT_PASSWORD": password})
+            atomic_write_json(self.config_path, data)
             return True
         except Exception as e:
             print(f"[ConfigManager] ❌ Failed to save {self.config_path}: {e}")

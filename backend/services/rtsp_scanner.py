@@ -35,6 +35,7 @@ urllib3.disable_warnings()
 
 from backend.core.config import load_scanner_config
 from backend.core.error_tracker import error_tracker
+from backend.core import env as env_file
 
 
 class RTSPScanner:
@@ -53,7 +54,7 @@ class RTSPScanner:
             if p.exists():
                 cams = json.loads(p.read_text())
                 for c in cams:
-                    url = c.get("url", "")
+                    url = env_file.expand(c.get("url", ""))      # the login is in .env, not in the file
                     if "@" in url:
                         auth_part = url.split("://")[1].split("@")[0]
                         if ":" in auth_part:

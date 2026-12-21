@@ -19,6 +19,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from backend.core import env as env_file
+
 logger = logging.getLogger("RapidAlert.Network")
 
 
@@ -173,7 +175,7 @@ class NetworkService:
         cfg = self.config_manager.get()
         net_cfg = getattr(cfg, "network", None)
         hotspot_ssid = getattr(net_cfg, "hotspot_ssid", "godofthunder") if net_cfg else "godofthunder"
-        hotspot_pwd = getattr(net_cfg, "hotspot_password", "Cl0vernd@123") if net_cfg else "Cl0vernd@123"
+        hotspot_pwd = getattr(net_cfg, "hotspot_password", env_file.get("HOTSPOT_PASSWORD")) if net_cfg else env_file.get("HOTSPOT_PASSWORD")
         hotspot_mode = getattr(net_cfg, "hotspot_mode", "auto") if net_cfg else "auto"
 
         # 1. Inspect NetworkManager device table
@@ -360,8 +362,13 @@ class NetworkService:
     #  Hotspot Management ("godofthunder")
     # ══════════════════════════════════════════════════════════════════════
 
-    async def ensure_hotspot_profile(self, ssid: str = "godofthunder", password: str = "Cl0vernd@123") -> bool:
+    async def ensure_hotspot_profile(self, ssid: str = "godofthunder", password: str = "") -> bool:
         """Create or update NetworkManager connection profile for the Hotspot."""
+        password = password or env_file.get("HOTSPOT_PASSWORD")
+        if len(password) < 8:
+            # Never an open hotspot, and never a change to a profile that works.
+            logger.error("[Network] No hotspot password of 8 characters or more (HOTSPOT_PASSWORD in .env); the hotspot profile is left as it is")
+            return False
         # Check if profile exists
         rc, out, _ = await self._run_cmd("nmcli", "-t", "-f", "NAME,UUID", "con", "show")
         profile_exists = False
@@ -422,7 +429,7 @@ class NetworkService:
             cfg = self.config_manager.get()
             net_cfg = getattr(cfg, "network", None)
             target_ssid = ssid or (getattr(net_cfg, "hotspot_ssid", "godofthunder") if net_cfg else "godofthunder")
-            target_pwd = password or (getattr(net_cfg, "hotspot_password", "Cl0vernd@123") if net_cfg else "Cl0vernd@123")
+            target_pwd = password or (getattr(net_cfg, "hotspot_password", env_file.get("HOTSPOT_PASSWORD")) if net_cfg else env_file.get("HOTSPOT_PASSWORD"))
 
             await self._run_cmd("nmcli", "radio", "wifi", "on")
             ok = await self.ensure_hotspot_profile(target_ssid, target_pwd)
@@ -561,7 +568,7 @@ class NetworkService:
             curr_net = getattr(cfg, "network", None)
             merged = {
                 "hotspot_ssid": curr_net.hotspot_ssid if curr_net else "godofthunder",
-                "hotspot_password": curr_net.hotspot_password if curr_net else "Cl0vernd@123",
+                "hotspot_password": curr_net.hotspot_password if curr_net else env_file.get("HOTSPOT_PASSWORD"),
                 "hotspot_mode": curr_net.hotspot_mode if curr_net else "auto",
                 "wifi_interface": self.wifi_interface,
                 "ethernet_interface": self.eth_interface,

@@ -1,7 +1,7 @@
 [
   {
     "name": "B2_DRIVE_WAY_A_BLOCK_4",
-    "url": "rtsp://admin:Red%405689@192.168.0.8:554/Streaming/Channels/2801",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.8:554/Streaming/Channels/2801",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -16,7 +16,7 @@
   },
   {
     "name": "B2_DRIVE_WAY_A_BLOCK_3",
-    "url": "rtsp://admin:Red%405689@192.168.0.8:554/Streaming/Channels/2701",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.8:554/Streaming/Channels/2701",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -31,7 +31,7 @@
   },
   {
     "name": "B1_DRIVE_WAY_C_BLOCK_16",
-    "url": "rtsp://admin:Red%405689@192.168.0.8:554/Streaming/Channels/1601",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.8:554/Streaming/Channels/1601",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -46,7 +46,7 @@
   },
   {
     "name": "EXIT_GATE",
-    "url": "rtsp://admin:Red%405689@192.168.0.8:554/Streaming/Channels/8601",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.8:554/Streaming/Channels/8601",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -61,7 +61,7 @@
   },
   {
     "name": "ENTRY_GATE",
-    "url": "rtsp://admin:Red%405689@192.168.0.8:554/Streaming/Channels/8701",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.8:554/Streaming/Channels/8701",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -76,7 +76,7 @@
   },
   {
     "name": "SECURITY_CABIN_EXIT",
-    "url": "rtsp://admin:Red%405689@192.168.0.8:554/Streaming/Channels/8501",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.8:554/Streaming/Channels/8501",
     "enabled": true,
     "normal_context": "Small security cabin with a desk, chairs and a visitor counter. Security staff and visitors are normally seated or standing here: writing in registers, using phones, and handing over papers, bags and helmets. People regularly sit down and get up, lean forward over the desk or rest their arms and head on it, lean back in the chair, and bend down or crouch to reach bags, drawers and items kept on the floor beside the desk. Two people close together at the desk, one of them bending over, is routine.",
     "night_context_enabled": true,
@@ -91,7 +91,7 @@
   },
   {
     "name": "SECURITY_CABIN_ENTRY",
-    "url": "rtsp://admin:Red%405689@192.168.0.8:554/Streaming/Channels/8401",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.8:554/Streaming/Channels/8401",
     "enabled": true,
     "normal_context": "Small security cabin with a desk, chairs and a visitor counter. Security staff and visitors are normally seated or standing here: writing in registers, using phones, and handing over papers, bags and helmets. People regularly sit down and get up, lean forward over the desk or rest their arms and head on it, lean back in the chair, and bend down or crouch to reach bags, drawers and items kept on the floor beside the desk. Two people close together at the desk, one of them bending over, is routine.",
     "night_context_enabled": true,
@@ -106,7 +106,7 @@
   },
   {
     "name": "B_BLOCK_25F",
-    "url": "rtsp://admin:Red%405689@192.168.0.6:554/Streaming/Channels/1601",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.6:554/Streaming/Channels/1601",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -121,7 +121,7 @@
   },
   {
     "name": "C_BLOCK_16F",
-    "url": "rtsp://admin:Red%405689@192.168.0.7:554/Streaming/Channels/3401",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.7:554/Streaming/Channels/3401",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -136,7 +136,7 @@
   },
   {
     "name": "C_BLOCK_2F",
-    "url": "rtsp://admin:Red%405689@192.168.0.7:554/Streaming/Channels/6301",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.7:554/Streaming/Channels/6301",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -151,7 +151,7 @@
   },
   {
     "name": "C_BLOCK_2F_2",
-    "url": "rtsp://admin:Red%405689@192.168.0.7:554/Streaming/Channels/6401",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.7:554/Streaming/Channels/6401",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -166,7 +166,7 @@
   },
   {
     "name": "B2_DRIVE_WAY_A_BLOCK_1",
-    "url": "rtsp://admin:Red%405689@192.168.0.8:554/Streaming/Channels/2501",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.8:554/Streaming/Channels/2501",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -181,7 +181,7 @@
   },
   {
     "name": "C_BLOCK_18F",
-    "url": "rtsp://admin:Red%405689@192.168.0.7:554/Streaming/Channels/3101",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.7:554/Streaming/Channels/3101",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -196,7 +196,7 @@
   },
   {
     "name": "C_BLOCK_26F_REFUGE",
-    "url": "rtsp://admin:Red%405689@192.168.0.7:554/Streaming/Channels/1501",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.7:554/Streaming/Channels/1501",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -211,7 +211,7 @@
   },
   {
     "name": "C_BLOCK_17F",
-    "url": "rtsp://admin:Red%405689@192.168.0.7:554/Streaming/Channels/3201",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.7:554/Streaming/Channels/3201",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -226,7 +226,7 @@
   },
   {
     "name": "B2_DRIVE_WAY_C_BLOCK_17",
-    "url": "rtsp://admin:Red%405689@192.168.0.8:554/Streaming/Channels/4101",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.8:554/Streaming/Channels/4101",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -241,7 +241,7 @@
   },
   {
     "name": "A_-BLOCK_16F",
-    "url": "rtsp://admin:Red%405689@192.168.0.5:554/Streaming/Channels/1901",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.5:554/Streaming/Channels/1901",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -256,7 +256,7 @@
   },
   {
     "name": "B1_DRIVE_WAY_A_BLOCK_5",
-    "url": "rtsp://admin:Red%405689@192.168.0.8:554/Streaming/Channels/501",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.8:554/Streaming/Channels/501",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -271,7 +271,7 @@
   },
   {
     "name": "B1_DRIVE_WAY_A_BLOCK_7",
-    "url": "rtsp://admin:Red%405689@192.168.0.8:554/Streaming/Channels/701",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.8:554/Streaming/Channels/701",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -286,7 +286,7 @@
   },
   {
     "name": "B1_DRIVE_WAY_C_BLOCK_22",
-    "url": "rtsp://admin:Red%405689@192.168.0.8:554/Streaming/Channels/2201",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.8:554/Streaming/Channels/2201",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -301,7 +301,7 @@
   },
   {
     "name": "B1_DRIVE_WAY_A_BLOCK_6",
-    "url": "rtsp://admin:Red%405689@192.168.0.8:554/Streaming/Channels/601",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.8:554/Streaming/Channels/601",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -316,7 +316,7 @@
   },
   {
     "name": "A_BLOCK_BMS",
-    "url": "rtsp://admin:Red%405689@192.168.0.5:554/Streaming/Channels/4101",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.5:554/Streaming/Channels/4101",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -331,7 +331,7 @@
   },
   {
     "name": "C_-BLOCK_GF_CORR",
-    "url": "rtsp://admin:Red%405689@192.168.0.7:554/Streaming/Channels/6901",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.7:554/Streaming/Channels/6901",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,
@@ -346,7 +346,7 @@
   },
   {
     "name": "C_-BLOCK_GF_SLL",
-    "url": "rtsp://admin:Red%405689@192.168.0.7:554/Streaming/Channels/6801",
+    "url": "rtsp://${CAMERA_USERNAME}:${CAMERA_PASSWORD}@192.168.0.7:554/Streaming/Channels/6801",
     "enabled": true,
     "normal_context": "",
     "night_context_enabled": false,

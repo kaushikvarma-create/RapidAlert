@@ -878,7 +878,7 @@ async def api_delete_camera(name: str):
 
 def _persist_cameras() -> None:
     try:
-        atomic_write_json(CAMERAS_CONFIG_PATH, camera_manager.get_config())
+        atomic_write_json(CAMERAS_CONFIG_PATH, camera_manager.config_for_file())
         camera_manager._config_mtime = os.path.getmtime(CAMERAS_CONFIG_PATH)
         # Keep MediaMTX's stream paths in step with the camera list; it reloads its config file
         # on change, so cameras added or removed in the dashboard get a live view without a restart.

@@ -5,6 +5,7 @@ Comprehensive test script for RapidAlert refactoring:
 - Tests ErrorTracker exception capturing & effects tracking
 - Tests FastAPI application endpoints via TestClient
 """
+from backend.core import env as env_file
 import os
 import sys
 from pathlib import Path
@@ -134,7 +135,7 @@ def test_fastapi_endpoints():
     print(f"✅ GET /api/errors/summary OK (total: {data['total_errors']})")
 
     # Test DELETE /api/errors with admin auth
-    login_res = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+    login_res = client.post("/api/auth/login", json={"username": "admin", "password": env_file.get("ADMIN_INITIAL_PASSWORD")})
     token = login_res.json().get("token")
     headers = {"Authorization": f"Bearer {token}"} if token else {}
 

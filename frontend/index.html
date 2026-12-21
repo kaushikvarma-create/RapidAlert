@@ -444,7 +444,7 @@
 
         <div style="background: rgba(56, 189, 248, 0.08); border-left: 3px solid var(--accent); padding: 10px 14px; border-radius: 4px; margin-bottom: 14px; font-size: 0.78rem; color: var(--text-2); line-height: 1.5;">
           💡 <strong>Direct Technician & Field Access Protocol:</strong><br/>
-          When on Ethernet, the Wi-Fi card runs in AP Hotspot mode. Connect any smartphone or laptop to Wi-Fi SSID <strong>godofthunder</strong> using password <code>Cl0vernd@123</code>, then open <strong>http://10.42.0.1:7000</strong> to configure cameras and view alerts.
+          When on Ethernet, the Wi-Fi card runs in AP Hotspot mode. Connect any smartphone or laptop to Wi-Fi SSID <strong>godofthunder</strong> using the password set below, then open <strong>http://10.42.0.1:7000</strong> to configure cameras and view alerts.
         </div>
 
         <div class="form-grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin-bottom: 14px;">
@@ -455,7 +455,7 @@
           <div>
             <label class="field-label" for="net-hotspot-pwd-input">WPA2 Password (min 8 characters)</label>
             <div style="position: relative; display: flex; align-items: center;">
-              <input id="net-hotspot-pwd-input" type="password" class="input" value="Cl0vernd@123" placeholder="Cl0vernd@123" style="padding-right: 36px;" />
+              <input id="net-hotspot-pwd-input" type="password" class="input" value="" placeholder="at least 8 characters" autocomplete="new-password" style="padding-right: 36px;" />
               <button type="button" id="btn-toggle-hotspot-pwd" style="position: absolute; right: 6px; background: none; border: none; cursor: pointer; color: var(--text-muted); padding: 4px; font-size: 0.9rem;" title="Show/Hide Password">👁</button>
             </div>
           </div>
@@ -1294,9 +1294,9 @@
             <input type="text" id="auth-input-username" class="input" placeholder="admin" value="admin" autocomplete="username" required />
           </div>
           <div>
-            <label class="field-label" for="auth-input-password">Master Password <span style="color: var(--text-3); font-weight: normal;">(default: admin123)</span></label>
+            <label class="field-label" for="auth-input-password">Master Password</label>
             <div style="position: relative;">
-              <input type="password" id="auth-input-password" class="input" placeholder="admin123 or admin" autocomplete="current-password" required style="padding-right: 36px;" />
+              <input type="password" id="auth-input-password" class="input" placeholder="password" autocomplete="current-password" required style="padding-right: 36px;" />
               <button type="button" id="btn-toggle-pw-vis" style="position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: none; border: none; cursor: pointer; color: var(--text-3); font-size: 0.9rem;" title="Toggle Password Visibility">👁️</button>
             </div>
           </div>
