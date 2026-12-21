@@ -38,6 +38,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(ROOT))
 
+# Stop here, before any service is built, when another backend already runs or a test run imports this
+# module: building the services opens every camera stream (see backend/app/guard.py).
+from backend.app.guard import ensure_single_instance
+ensure_single_instance()
+
 # Centralized configuration & error tracking
 from backend.core.config import (
     atomic_write_json,
