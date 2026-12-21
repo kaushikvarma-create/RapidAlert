@@ -107,12 +107,6 @@ DEEPSTREAM_COMPUTE_HW = 1
 DEFAULT_ALERT_SEVERITIES = ["HIGH", "MEDIUM"]
 DEFAULT_ALERT_SAFETIES = ["DANGER", "WARNING"]
 
-# RTSP / ONVIF Scanner Fallbacks
-DEFAULT_RTSP_PORT = 554
-DEFAULT_SCAN_CONCURRENCY = 128
-DEFAULT_PORT_TIMEOUT_SEC = 0.4
-DEFAULT_WS_DISCOVERY_TIMEOUT_SEC = 3.0
-
 
 # ══════════════════════════════════════════════════════════════════════
 #  Scanner Configuration Loader
@@ -138,52 +132,20 @@ def atomic_write_json(path, data) -> None:
 
 
 def load_scanner_config() -> Dict[str, Any]:
-    """Load RTSP templates and WS-Discovery probe from config/scanner.json."""
+    """
+    The settings in config/scanner.json, as written. A missing or broken file gives {}:
+    backend/scanner/settings.py holds the default for every setting and keeps each value in bounds.
+    """
     if SCANNER_CONFIG_PATH.exists():
         try:
             with open(SCANNER_CONFIG_PATH, "r", encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+            print(f"[Config] ⚠️ {SCANNER_CONFIG_PATH} does not hold a JSON object; scanner defaults are used")
         except Exception as e:
             print(f"[Config] ⚠️ Error loading {SCANNER_CONFIG_PATH}: {e}")
-    return {
-        "default_port": DEFAULT_RTSP_PORT,
-        "scan_concurrency": DEFAULT_SCAN_CONCURRENCY,
-        "default_port_timeout": DEFAULT_PORT_TIMEOUT_SEC,
-        "default_ws_timeout": DEFAULT_WS_DISCOVERY_TIMEOUT_SEC,
-        "rtsp_path_templates": [
-            "rtsp://{creds}{ip}:{port}/Streaming/Channels/101",
-            "rtsp://{creds}{ip}:{port}/Streaming/Channels/102",
-            "rtsp://{creds}{ip}:{port}/cam/realmonitor?channel=1&subtype=0",
-            "rtsp://{creds}{ip}:{port}/cam/realmonitor?channel=1&subtype=1",
-            "rtsp://{creds}{ip}:{port}/h264Preview_01_main",
-            "rtsp://{creds}{ip}:{port}/h264Preview_01_sub",
-            "rtsp://{creds}{ip}:{port}/axis-media/media.amp",
-            "rtsp://{creds}{ip}:{port}/live/ch0",
-            "rtsp://{creds}{ip}:{port}/stream1",
-            "rtsp://{creds}{ip}:{port}/stream2",
-            "rtsp://{creds}{ip}:{port}/h264",
-            "rtsp://{creds}{ip}:{port}/ch0",
-            "rtsp://{creds}{ip}:{port}/",
-        ],
-        "ws_discovery_probe": (
-            '<?xml version="1.0" encoding="utf-8"?>\n'
-            '<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope" '
-            'xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing" '
-            'xmlns:wsd="http://schemas.xmlsoap.org/ws/2005/04/discovery" '
-            'xmlns:dn="http://www.onvif.org/ver10/network/wsdl">\n'
-            '<soap:Header>\n'
-            '<wsa:MessageID>uuid: rapidalert-probe-{}</wsa:MessageID>\n'
-            '<wsa:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</wsa:To>\n'
-            '<wsa:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</wsa:Action>\n'
-            '</soap:Header>\n'
-            '<soap:Body>\n'
-            '<wsd:Probe>\n'
-            '<wsd:Types>dn:NetworkVideoTransmitter</wsd:Types>\n'
-            '</wsd:Probe>\n'
-            '</soap:Body>\n'
-            '</soap:Envelope>'
-        ),
-    }
+    return {}
 
 
 def load_prompts_config() -> Dict[str, Any]:

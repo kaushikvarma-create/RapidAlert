@@ -2871,6 +2871,9 @@ const App = {
     }
     // Fully refresh and synchronize all settings data directly from backend
     this._refreshAllSettingsData();
+    // Settings can open with the scanner tab still in front (tabs keep their place):
+    // follow a running scan again, as a click on the tab would.
+    if (document.getElementById('stab-scanner')?.classList.contains('active')) this._openScannerTab();
   },
 
   async _refreshAllSettingsData() {
@@ -3466,6 +3469,8 @@ const App = {
       panel.setAttribute('hidden', '');
       panel.style.display = 'none';
     }
+    // The camera scan page stops asking the server and drops a typed camera login.
+    this._scanPanelClosed();
 
     // Auto-lock admin session every time Settings is closed
     if (this.adminToken) {
@@ -3865,220 +3870,1431 @@ const App = {
   },
 
   // ════════════════════════════════════════════════════════════
-  //  RTSP Scanner
+  //  Camera scanner  (Settings → Scan Cameras)
   // ════════════════════════════════════════════════════════════
-  async _openScannerTab() {
-    // Auto-fill subnet
-    const subnetEl = document.getElementById('scan-subnet');
-    if (subnetEl && !subnetEl.value) {
-      try {
-        const r = await fetch('/api/scanner/subnet');
-        const d = await r.json();
-        if (d.subnet) subnetEl.value = d.subnet;
-      } catch { /* ignore */ }
-    }
+  // The scan itself runs on the server as a job. This page starts a job, asks for its state
+  // every 700 ms while it runs, and draws what has been found so far. The server never sends
+  // a login and this page never builds an address: a camera is added by sending back
+  // "this address, this channel, this name" and the server composes the rest.
+  //
+  // Rules kept by every function below:
+  //  - text that comes from a device or the server is only ever set as text (textContent,
+  //    input value, dataset), never as HTML, so a name like "<img ...>" cannot run anything;
+  //  - every request has a time limit; a failure is shown on the page, not swallowed;
+  //  - at most one timer exists (the next poll) and it is cleared when the scan ends, when
+  //    the Settings panel closes, or when another tab is shown.
+
+  SCAN_POLL_MS: 700,                // how often a running scan is asked for its state
+  SCAN_REQUEST_TIMEOUT_MS: 10000,   // one request to the server (start, state, cancel, networks)
+  SCAN_ADD_TIMEOUT_MS: 60000,       // adding many cameras writes the configuration: allow longer
+  SCAN_MAX_POLL_FAILURES: 5,        // unanswered polls in a row before the page stops asking
+  SCAN_BIG_GROUP: 12,               // a camera group with more rows than this starts folded
+  SCAN_NAME_MAX_LEN: 64,
+  SCAN_JOB_STORE_KEY: 'rapidalert_scan_job',
+  SCAN_SELECT_HINT: 'Ticks every channel that is not offline and not yet added. Channels of a device that does not report whether they are online are ticked too.',
+
+  // Device states that mean "the scan could not read this device; a person has to look".
+  SCAN_ATTENTION_STATES: ['login_needed', 'login_rejected', 'unsupported', 'error', 'timeout'],
+
+  SCAN_STATE_LABELS: {
+    read: 'Read',
+    found: 'Not read',
+    login_needed: 'Login needed',
+    login_rejected: 'Login rejected',
+    unsupported: 'Not supported',
+    error: 'Error',
+    timeout: 'No answer in time',
   },
 
-  async _runScan() {
-    const btn    = document.getElementById('btn-scan-network');
-    const status = document.getElementById('scan-status');
-    const subnet = document.getElementById('scan-subnet')?.value.trim() || null;
-    const user   = document.getElementById('scan-user')?.value.trim()   || null;
-    const pass   = document.getElementById('scan-pass')?.value          || null;
+  SCAN_STATE_BADGES: {
+    read: 'badge-green',
+    found: 'badge-neutral',
+    login_needed: 'badge-amber',
+    login_rejected: 'badge-red',
+    unsupported: 'badge-neutral',
+    error: 'badge-red',
+    timeout: 'badge-amber',
+  },
 
-    if (btn) { btn.disabled = true; btn.textContent = '⏳ Scanning…'; }
-    if (status) status.textContent = 'Running WS-Discovery + TCP scan…';
+  SCAN_PHASE_LABELS: {
+    find: 'Looking for devices, reading those already found',
+    identify: 'Working out what each device is',
+    read: 'Reading names and channels',
+    link: 'Matching cameras to recorder channels',
+  },
 
-    try {
-      const r = await this._authFetch('/api/scanner/scan', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          subnet: subnet || null,
-          username: user || null,
-          password: pass || null,
-          ws_timeout: 3.0,
-          port_timeout: 0.4,
-        }),
+  SCAN_SOURCE_LABELS: {
+    interface: 'connected network',
+    route: 'reachable through a route',
+    cameras: 'network of cameras already added',
+  },
+
+  // Everything the scanner page remembers. The typed login is NOT kept here: it is read
+  // from the two fields when a scan starts and goes only into that one request.
+  _scan: {
+    jobId: null,          // job shown on the page
+    job: null,            // its last state from the server
+    timer: null,          // the one pending poll, or null
+    pollGen: 0,           // raised on every stop, so a late answer of an old poll is ignored
+    polling: false,
+    failures: 0,          // polls in a row without a usable answer
+    starting: false,
+    cancelling: false,
+    adding: false,
+    lastSig: null,        // text form of the device list last drawn (redraw only on change)
+    pct: 0,               // progress bar position; never moves backwards within one job
+    networks: [],
+    limit: 0,
+    netError: '',
+    netChecked: new Map(),   // cidr -> ticked, as last set by the user
+    index: new Map(),        // "ip|channel" -> { dev, ch } of the list last drawn
+    selected: new Set(),     // ticked rows
+    names: new Map(),        // "ip|channel" -> name as edited by the user
+    results: new Map(),      // "ip|channel" -> answer of the last "Add selected"
+    open: new Map(),         // group key -> unfolded, as last set by the user
+  },
+
+  // ── Small helpers without side effects ────────────────────────
+
+  // A device or the server should never send an address that carries a login. If one slips
+  // through anyway (a user name and password in front of the host of an address), the login
+  // part is cut out before the text reaches the page.
+  _scanText(value) {
+    return String(value ?? '').replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s\/]*@/gi, '$1');
+  },
+
+  _scanNum(value) {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  },
+
+  _scanPlural(n, one, many) {
+    return `${n} ${n === 1 ? one : many}`;
+  },
+
+  _scanKey(ip, number) {
+    return `${ip}|${number}`;
+  },
+
+  // Sort key that puts 10.9.8.9 before 10.9.8.10 (plain text order would not).
+  _scanIpSortKey(ip) {
+    const text = String(ip ?? '');
+    const parts = text.split('.');
+    if (parts.length !== 4 || parts.some(p => !/^\d{1,3}$/.test(p))) return text;
+    return parts.map(p => p.padStart(3, '0')).join('.');
+  },
+
+  _scanByIp(a, b) {
+    const ka = this._scanIpSortKey(a && a.ip);
+    const kb = this._scanIpSortKey(b && b.ip);
+    return ka < kb ? -1 : (ka > kb ? 1 : 0);
+  },
+
+  _scanSortedChannels(dev) {
+    const list = Array.isArray(dev && dev.channels) ? dev.channels.filter(c => c && typeof c === 'object') : [];
+    return list.slice().sort((a, b) => this._scanNum(a.number) - this._scanNum(b.number));
+  },
+
+  // The server's own words for a refused request, whatever shape the answer has
+  // (a sentence, a list of field messages, or nothing readable at all).
+  _scanErrorText(body, status) {
+    const detail = body && body.detail;
+    if (typeof detail === 'string' && detail) return this._scanText(detail);
+    if (Array.isArray(detail)) {
+      const msgs = detail.map(d => (d && typeof d.msg === 'string') ? d.msg : '').filter(Boolean);
+      if (msgs.length) return this._scanText(msgs.join('; '));
+    }
+    if (detail && typeof detail === 'object' && typeof detail.detail === 'string' && detail.detail) {
+      return this._scanText(detail.detail);
+    }
+    if (status === 401 || status === 403) return 'administrator sign-in is needed';
+    return `the system answered with error ${status}`;
+  },
+
+  // Job id from a start answer; also accepts it one level down, inside "detail".
+  _scanJobIdFrom(body) {
+    if (!body || typeof body !== 'object') return null;
+    const candidates = [body.job_id, body.detail && typeof body.detail === 'object' ? body.detail.job_id : null];
+    for (const c of candidates) {
+      if ((typeof c === 'string' || typeof c === 'number') && String(c)) return String(c);
+    }
+    return null;
+  },
+
+  // Targets for a scan: the ticked networks plus whatever was typed (commas, spaces or
+  // new lines between entries), each once.
+  _scanBuildTargets(checkedCidrs, freeText) {
+    const typed = String(freeText ?? '').split(/[\s,;]+/).map(t => t.trim()).filter(Boolean);
+    return Array.from(new Set([...(checkedCidrs || []), ...typed]));
+  },
+
+  // Request body for "start scan", or { error } when the form cannot be sent as it is.
+  _scanStartBody(checkedCidrs, freeText, username, password, readCameras, networksKnown) {
+    const targets = this._scanBuildTargets(checkedCidrs, freeText);
+    const user = String(username ?? '').trim();
+    const pass = String(password ?? '');
+    if (pass && !user) return { error: 'Type the user name that belongs to this password.', field: 'scan-user' };
+    // With a network list on the page an empty choice is a mistake. Without one (it could
+    // not be loaded) no targets are sent and the server scans this machine's networks.
+    if (!targets.length && networksKnown) return { error: 'Tick at least one network, or type an address.', field: 'scan-target' };
+    const body = {};
+    if (targets.length) body.targets = targets;
+    if (user) body.username = user;
+    if (pass) body.password = pass;
+    // The chosen word is always sent, "auto" too: left out, the server would use the setting
+    // in its own file, which need not be what this page shows as chosen.
+    if (['auto', 'all', 'none'].includes(readCameras)) body.read_cameras = readCameras;
+    return { body };
+  },
+
+  // A network in the form a.b.c.d/n as { start, end } (first and last address as numbers),
+  // or null when the text is something else.
+  _scanCidrRange(cidr) {
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(String(cidr ?? '').trim());
+    if (!m) return null;
+    const parts = m.slice(1, 5).map(Number);
+    const prefix = Number(m[5]);
+    if (parts.some(v => v > 255) || prefix > 32) return null;
+    const size = 2 ** (32 - prefix);
+    const address = ((parts[0] * 256 + parts[1]) * 256 + parts[2]) * 256 + parts[3];
+    const start = address - (address % size);
+    return { start, end: start + size - 1 };
+  },
+
+  // How many addresses a scan of these networks touches. The server offers networks that
+  // lie inside each other (the machine's own network and a route that contains it) and
+  // counts every address once; adding up the networks would count those twice. Two networks
+  // either lie inside each other or do not touch, so a network inside another one of the
+  // list is simply left out.
+  _scanAddressTotal(networks) {
+    const list = (Array.isArray(networks) ? networks : []).filter(n => n && typeof n === 'object');
+    const ranges = list.map(n => this._scanCidrRange(n.cidr));
+    let total = 0;
+    list.forEach((net, i) => {
+      const mine = ranges[i];
+      const covered = !!mine && ranges.some((other, j) => {
+        if (!other || j === i || other.start > mine.start || other.end < mine.end) return false;
+        // The same network listed twice counts once: the earlier one stays.
+        return other.start < mine.start || other.end > mine.end || j < i;
       });
-      if (!r.ok) {
-        const err = await r.json().catch(() => ({ detail: r.statusText }));
-        if (status) status.textContent = `Error: ${err.detail || r.statusText}`;
-        return;
+      if (!covered) total += this._scanNum(net.addresses);
+    });
+    return total;
+  },
+
+  _scanPhaseText(job) {
+    if (!job) return '';
+    if (job.state === 'done') return 'Scan finished';
+    if (job.state === 'cancelled') return 'Scan cancelled';
+    if (job.state === 'failed') return 'Scan failed';
+    const known = this.SCAN_PHASE_LABELS[job.phase];
+    if (known) return `${known}…`;
+    return job.phase ? `Working (${this._scanText(job.phase)})…` : 'Working…';
+  },
+
+  _scanElapsedText(job) {
+    if (!job) return '';
+    const elapsed = Math.round(this._scanNum(job.elapsed_sec));
+    const limit = Math.round(this._scanNum(job.deadline_sec));
+    return limit ? `${elapsed} s of at most ${limit} s` : `${elapsed} s`;
+  },
+
+  // Position of the progress bar in percent. Each phase owns a slice of the bar; `floor`
+  // is the last position shown, so the bar never jumps back when a phase changes.
+  _scanProgressPct(job, floor) {
+    const base = this._scanNum(floor);
+    if (!job) return base;
+    if (job.state === 'done') return 100;
+    const p = job.progress || {};
+    const part = (done, total) => {
+      const t = this._scanNum(total);
+      return t > 0 ? Math.min(1, this._scanNum(done) / t) : 0;
+    };
+    let pct = base;
+    if (job.state === 'running') {
+      if (job.phase === 'find') pct = 40 * part(p.hosts_swept, p.hosts_total);
+      else if (job.phase === 'identify') pct = 40 + 20 * part(p.devices_identified, p.devices_found);
+      else if (job.phase === 'read') pct = 60 + 35 * part(p.devices_read, p.devices_to_read);
+      else if (job.phase === 'link') pct = 97;
+    }
+    return Math.min(100, Math.round(Math.max(base, pct)));
+  },
+
+  _scanCountsText(job) {
+    const p = (job && job.progress) || {};
+    const parts = [];
+    const total = this._scanNum(p.hosts_total);
+    if (total) parts.push(`${this._scanNum(p.hosts_swept)} of ${this._scanPlural(total, 'address', 'addresses')} checked`);
+    parts.push(`${this._scanPlural(this._scanNum(p.devices_found), 'device', 'devices')} found`);
+    const toRead = this._scanNum(p.devices_to_read);
+    if (toRead) parts.push(`${this._scanNum(p.devices_read)} of ${toRead} read`);
+    return parts.join(' · ');
+  },
+
+  _scanSummaryText(job) {
+    const s = job && job.summary;
+    if (!s || typeof s !== 'object') return '';
+    const parts = [
+      this._scanPlural(this._scanNum(s.recorders), 'recorder', 'recorders'),
+      this._scanPlural(this._scanNum(s.cameras), 'camera', 'cameras'),
+      this._scanPlural(this._scanNum(s.channels), 'channel', 'channels'),
+      `${this._scanNum(s.online)} online`,
+      `${this._scanNum(s.already_added)} already added`,
+    ];
+    const attention = this._scanNum(s.need_attention);
+    if (attention) parts.push(attention === 1 ? '1 needs attention' : `${attention} need attention`);
+    return parts.join(' · ');
+  },
+
+  // Sorts the found devices into the three lists of the page.
+  //  recorders    – recorders that were read (their channels are the cameras to add)
+  //  cameraGroups – single cameras, grouped by model
+  //  folded       – cameras that are a channel of a found recorder: counted, not listed,
+  //                 so the same camera is never offered twice
+  //  attention    – devices the scan could not read, with the reason
+  _scanGroupDevices(devices) {
+    const list = (Array.isArray(devices) ? devices : []).filter(d => d && typeof d === 'object');
+    const out = { recorders: [], cameraGroups: [], folded: [], attention: [] };
+    const recorderNames = new Map();
+    for (const dev of list) {
+      if (dev.kind === 'recorder') recorderNames.set(String(dev.ip), dev.name || dev.model || '');
+    }
+    const byModel = new Map();
+    const foldedBy = new Map();
+    for (const dev of list) {
+      const hasChannels = Array.isArray(dev.channels) && dev.channels.length > 0;
+      const attention = this.SCAN_ATTENTION_STATES.includes(dev.state);
+      if (dev.kind === 'recorder') {
+        if (hasChannels || !attention) out.recorders.push(dev);
+        if (attention) out.attention.push(dev);
+        continue;
       }
-      const data = await r.json();
-      this._renderScanResults(data.found || []);
-      if (status) status.textContent = '';
-    } catch (e) {
-      if (status) status.textContent = `Network error: ${e.message}`;
-    } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '🔍 Scan Network'; }
+      if (dev.behind_recorder && typeof dev.behind_recorder === 'object') {
+        const recIp = String(dev.behind_recorder.ip ?? '');
+        foldedBy.set(recIp, (foldedBy.get(recIp) || 0) + 1);
+        continue;
+      }
+      if (hasChannels || (dev.kind === 'camera' && !attention)) {
+        const model = String(dev.model || '');
+        if (!byModel.has(model)) byModel.set(model, []);
+        byModel.get(model).push(dev);
+      }
+      if (attention || (!hasChannels && dev.kind !== 'camera')) out.attention.push(dev);
+    }
+    out.recorders.sort((a, b) => this._scanByIp(a, b));
+    out.attention.sort((a, b) => this._scanByIp(a, b));
+    for (const model of Array.from(byModel.keys()).sort()) {
+      out.cameraGroups.push({ model, devices: byModel.get(model).sort((a, b) => this._scanByIp(a, b)) });
+    }
+    for (const recIp of Array.from(foldedBy.keys()).sort((a, b) => this._scanByIp({ ip: a }, { ip: b }))) {
+      out.folded.push({ recorderIp: recIp, recorderName: recorderNames.get(recIp) || '', count: foldedBy.get(recIp) });
+    }
+    return out;
+  },
+
+  // What the page says for one answer of "Add selected". `local_*` are set by this page
+  // (nothing was sent, or the server left the row out of its answer).
+  _scanResultView(result, ch) {
+    if (!result) return null;
+    const detail = this._scanText(result.detail || '');
+    const withDetail = (lead, fallback) => (detail ? `${lead}: ${detail}` : fallback);
+    switch (result.status) {
+      case 'added':
+        return { text: 'Added', kind: 'ok' };
+      case 'exists': {
+        const known = ch && ch.configured_as ? `Already added as ${this._scanText(ch.configured_as)}` : 'Already added';
+        return { text: withDetail('Already added', known), kind: 'info' };
+      }
+      case 'name_taken':
+        return { text: withDetail('Name taken', 'Name taken: another camera has this name. Change it and add again.'), kind: 'err' };
+      case 'invalid':
+        return { text: withDetail('Invalid', 'Invalid: this name or channel cannot be used.'), kind: 'err' };
+      case 'not_found':
+        return { text: withDetail('Not found', 'Not found in this scan. Scan again.'), kind: 'err' };
+      case 'local_empty':
+        return { text: 'Type a name first.', kind: 'err' };
+      case 'local_missing':
+        return { text: 'The system gave no answer for this camera.', kind: 'err' };
+      default:
+        return { text: withDetail('Not added', `Not added (${this._scanText(result.status)})`), kind: 'err' };
     }
   },
 
-  _renderScanResults(found) {
-    const wrap  = document.getElementById('scan-results-wrap');
-    const count = document.getElementById('scan-count');
-    const list  = document.getElementById('scan-results');
-    if (!list) return;
-
-    wrap.style.display = '';
-    
-    // Count total channels across all discovered devices
-    let totalChannels = 0;
-    for (const dev of found) {
-      if (dev.channels && dev.channels.length > 0) {
-        totalChannels += dev.channels.length;
-      } else if (dev.rtsp_urls) {
-        totalChannels += dev.rtsp_urls.length;
-      }
+  // Everything one channel row shows, worked out from the scan result and from what the
+  // user did on this page (ticked, renamed, added).
+  _scanChannelView(dev, ch, label) {
+    const s = this._scan;
+    const key = this._scanKey(dev.ip, ch.number);
+    const result = s.results.get(key) || null;
+    const justAdded = result && result.status === 'added';
+    const addedAs = justAdded ? (result.name || s.names.get(key) || ch.suggested_name || '') : (ch.configured_as || '');
+    const hasStream = typeof ch.stream_path === 'string' && ch.stream_path !== '';
+    const locked = !!addedAs || (result && result.status === 'exists');
+    const selectable = !locked && hasStream;
+    const badges = [];
+    if (ch.online === true) badges.push({ text: 'Online', cls: 'badge-green' });
+    else if (ch.online === false) badges.push({ text: 'Offline', cls: 'badge-red' });
+    if (addedAs) badges.push({ text: `Already added as ${this._scanText(addedAs)}`, cls: 'badge-neutral' });
+    if (ch.name_source === 'default' || ch.name_source === 'none') {
+      badges.push({ text: dev.kind === 'recorder' ? 'No name on recorder' : 'No name on camera', cls: 'badge-amber' });
     }
+    if (!hasStream && !addedAs) badges.push({ text: 'No stream read', cls: 'badge-neutral' });
+    const details = [ch.camera_ip && ch.camera_ip !== dev.ip ? ch.camera_ip : '', ch.codec, ch.resolution]
+      .filter(Boolean).map(v => this._scanText(v)).join(' · ');
+    let inputValue = s.names.has(key) ? s.names.get(key) : (ch.suggested_name || '');
+    if (addedAs) inputValue = addedAs;
+    return {
+      key,
+      label,
+      name: this._scanText(ch.name || ''),
+      details,
+      badges,
+      selectable,
+      online: ch.online === true,
+      // Only a channel the device reports as offline. Many devices do not say whether a
+      // channel is online (online is null): those are not "offline".
+      offline: ch.online === false,
+      checked: selectable && s.selected.has(key),
+      inputValue: this._scanText(inputValue),
+      result: this._scanResultView(result, ch),
+      nameProblem: !!result && (result.status === 'name_taken' || result.status === 'invalid' || result.status === 'local_empty'),
+      search: [label, ch.name, ch.suggested_name, addedAs, dev.ip, ch.camera_ip, dev.model, dev.name]
+        .filter(Boolean).map(v => this._scanText(v)).join(' ').toLowerCase(),
+    };
+  },
 
-    count.textContent = `${totalChannels} camera channel${totalChannels !== 1 ? 's' : ''} found across ${found.length} device${found.length !== 1 ? 's' : ''}`;
-    list.innerHTML = '';
+  // Items for "Add selected": every ticked row that can still be added. A row without a
+  // name is not sent; it is reported back so the row can say "Type a name first."
+  _scanCollectItems() {
+    const s = this._scan;
+    const items = [];
+    const emptyKeys = [];
+    for (const key of s.selected) {
+      const entry = s.index.get(key);
+      if (!entry) continue;
+      const view = this._scanChannelView(entry.dev, entry.ch, '');
+      if (!view.selectable) continue;
+      const name = String(s.names.has(key) ? s.names.get(key) : (entry.ch.suggested_name || '')).trim();
+      if (!name) { emptyKeys.push(key); continue; }
+      items.push({ ip: entry.dev.ip, channel: entry.ch.number, name });
+    }
+    return { items, emptyKeys };
+  },
 
-    if (found.length === 0 || totalChannels === 0) {
-      list.innerHTML = '<div style="padding:24px;text-align:center;color:var(--text-3);font-size:0.85rem;">No verified RTSP cameras found. Please check your subnet / IP range or enter credentials.</div>';
+  // Stores the server's answer per row and counts it for the summary message.
+  _scanApplyAddResults(sentItems, results) {
+    const s = this._scan;
+    const tally = { added: 0, exists: 0, failed: 0 };
+    const answered = new Set();
+    for (const r of (Array.isArray(results) ? results : [])) {
+      if (!r || typeof r !== 'object') continue;
+      const key = this._scanKey(r.ip, r.channel);
+      answered.add(key);
+      s.results.set(key, { status: String(r.status ?? ''), detail: r.detail || '', name: r.name || '' });
+      if (r.status === 'added') { tally.added++; s.selected.delete(key); }
+      else if (r.status === 'exists') { tally.exists++; s.selected.delete(key); }
+      else tally.failed++;
+    }
+    for (const item of sentItems) {
+      const key = this._scanKey(item.ip, item.channel);
+      if (answered.has(key)) continue;
+      s.results.set(key, { status: 'local_missing', detail: '', name: item.name });
+      tally.failed++;
+    }
+    return tally;
+  },
+
+  // ── Talking to the server ─────────────────────────────────────
+
+  // One request with a hard time limit that also covers reading the answer. Returns
+  // { ok, status, body }; body is null when the answer is not JSON. Throws an Error with a
+  // plain sentence when the server cannot be reached or does not answer in time.
+  async _scanRequest(method, url, payload, timeoutMs) {
+    const limit = timeoutMs || this.SCAN_REQUEST_TIMEOUT_MS;
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), limit);
+    const options = { method, signal: ctl.signal };
+    if (payload !== undefined) {
+      options.headers = { 'Content-Type': 'application/json' };
+      options.body = JSON.stringify(payload);
+    }
+    try {
+      const res = await this._authFetch(url, options);
+      let body = null;
+      try {
+        body = await res.json();
+      } catch (e) {
+        // An error page without JSON still has a status the caller reports; only a
+        // time-out while reading must not be mistaken for an empty answer.
+        if (e && e.name === 'AbortError') throw e;
+      }
+      return { ok: res.ok, status: res.status, body };
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw new Error(`the system did not answer within ${Math.round(limit / 1000)} s`);
+      throw new Error(e && e.message ? e.message : 'the system could not be reached');
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+
+  // True while the scanner tab is on screen. Checked before every poll, so the polling
+  // ends by itself whichever way the panel or the tab was left.
+  _scanTabVisible() {
+    const panel = document.getElementById('settings-panel');
+    const tab = document.getElementById('stab-scanner');
+    if (!panel || !tab) return false;
+    if (panel.hasAttribute('hidden') || panel.style.display === 'none') return false;
+    return tab.classList.contains('active');
+  },
+
+  _scanStoreJobId(jobId) {
+    try {
+      if (jobId) sessionStorage.setItem(this.SCAN_JOB_STORE_KEY, jobId);
+      else sessionStorage.removeItem(this.SCAN_JOB_STORE_KEY);
+    } catch (e) {
+      // Storage can be switched off in the browser. The scan still works; only finding
+      // it again after a page reload then needs "Start scan" (the server answers with the
+      // running job).
+      console.warn('Scan: job id could not be stored:', e);
+    }
+  },
+
+  _scanStoredJobId() {
+    try {
+      return sessionStorage.getItem(this.SCAN_JOB_STORE_KEY) || null;
+    } catch (e) {
+      console.warn('Scan: stored job id could not be read:', e);
+      return null;
+    }
+  },
+
+  // Forget what the user did with the previous job's rows (a new job has new rows).
+  _scanResetRows() {
+    const s = this._scan;
+    s.job = null;
+    s.lastSig = null;
+    s.pct = 0;
+    s.failures = 0;
+    s.index = new Map();
+    s.selected = new Set();
+    s.names = new Map();
+    s.results = new Map();
+    s.open = new Map();
+  },
+
+  // Show the job with this id and follow it until it ends.
+  _scanAttach(jobId) {
+    const s = this._scan;
+    if (jobId !== s.jobId) {
+      this._scanResetRows();
+      const list = document.getElementById('scan-results');
+      if (list) this._scanFill(list, []);
+      const wrap = document.getElementById('scan-results-wrap');
+      if (wrap) wrap.hidden = true;
+    }
+    s.jobId = jobId;
+    this._scanStoreJobId(jobId);
+    this._scanStartPolling();
+  },
+
+  _scanStartPolling() {
+    const s = this._scan;
+    this._scanStopPolling();
+    s.polling = true;
+    s.failures = 0;
+    this._scanUpdateControls();
+    this._scanPollOnce(s.pollGen);
+  },
+
+  _scanStopPolling() {
+    const s = this._scan;
+    s.pollGen++;
+    s.polling = false;
+    if (s.timer !== null) {
+      clearTimeout(s.timer);
+      s.timer = null;
+    }
+  },
+
+  // One poll. `gen` is the polling round this call belongs to; when the round was stopped
+  // while the request was on its way, the answer is dropped and nothing is scheduled.
+  async _scanPollOnce(gen) {
+    try {
+      await this._scanPollStep(gen);
+    } catch (e) {
+      // A fault in this page's own code while drawing: stop cleanly and say so, instead
+      // of leaving the page on "Scanning…" with nothing behind it.
+      console.error('Scan: showing the scan state failed:', e);
+      if (gen !== this._scan.pollGen) return;
+      this._scanStopPolling();
+      this._scanSetStatus(`The scan state could not be shown (${e && e.message ? e.message : e}).`, 'err');
+      this._scanUpdateControls();
+    }
+  },
+
+  async _scanPollStep(gen) {
+    const s = this._scan;
+    if (gen !== s.pollGen) return;
+    s.timer = null;
+    if (!s.jobId || !this._scanTabVisible()) {
+      this._scanStopPolling();
+      this._scanUpdateControls();
       return;
     }
+    let res = null;
+    let failure = '';
+    try {
+      res = await this._scanRequest('GET', `/api/scanner/scans/${encodeURIComponent(s.jobId)}`);
+    } catch (e) {
+      failure = e.message;
+    }
+    if (gen !== s.pollGen) return;
+    if (res && res.status === 404) {
+      this._scanJobGone();
+      return;
+    }
+    if (res && (!res.ok || !res.body || typeof res.body !== 'object')) {
+      failure = this._scanErrorText(res.body, res.status);
+    }
+    if (failure || !res) {
+      this._scanPollFailed(gen, failure || 'no answer');
+      return;
+    }
+    // Take away a "no answer, trying again" note once an answer is there; other notes
+    // (for example after "Add selected") stay.
+    if (s.failures > 0) this._scanSetStatus('');
+    s.failures = 0;
+    this._scanApplyJob(res.body);
+    if (res.body.state === 'running') {
+      s.timer = setTimeout(() => this._scanPollOnce(gen), this.SCAN_POLL_MS);
+    } else {
+      this._scanStopPolling();
+      this._scanUpdateControls();
+    }
+  },
 
-    for (const dev of found) {
-      const vendor = dev.vendor || 'IP Camera';
-      const model = dev.model || '';
-      const ip = dev.ip;
-      const port = dev.port || 554;
-      const channels = dev.channels || (dev.rtsp_urls || []).map((u, i) => ({
-        channel: i + 1,
-        name: `CAM_${ip.replace(/\./g, '_')}_CH${i + 1}`,
-        rtsp_url: u,
-        codec: 'H.264',
-        verified: true,
-      }));
+  // True when the page knows of a scan it is not following and that may still be running:
+  // contact was lost, either while its rows were on the page or (after a reload) before
+  // the first answer came. "Start scan" then shows that scan instead of starting another.
+  _scanCanResume() {
+    const s = this._scan;
+    return !s.polling && !!s.jobId && (!s.job || s.job.state === 'running');
+  },
 
-      const item = document.createElement('div');
-      item.className = 'scan-item';
-      item.style.padding = '14px';
-      item.style.borderBottom = '1px solid var(--border)';
-      item.style.display = 'flex';
-      item.style.flexDirection = 'column';
-      item.style.gap = '10px';
+  // A poll got no usable answer: try again a few times, then stop asking and say so.
+  _scanPollFailed(gen, reason) {
+    const s = this._scan;
+    s.failures++;
+    if (s.failures >= this.SCAN_MAX_POLL_FAILURES) {
+      this._scanStopPolling();
+      // _scanUpdateControls turns the start button into "Show scan again" (see _scanCanResume).
+      this._scanSetStatus(`Lost contact with the scan (${reason}). Press "Show scan again" to retry.`, 'err');
+      this._scanUpdateControls();
+      return;
+    }
+    this._scanSetStatus(`No answer (${reason}); trying again…`, 'err');
+    s.timer = setTimeout(() => this._scanPollOnce(gen), this.SCAN_POLL_MS);
+  },
 
-      const channelsHtml = channels.map(ch => {
-        const chName = ch.name || `Channel ${ch.channel}`;
-        const chUrl = ch.rtsp_url;
-        const codec = ch.codec || 'H.264';
-        return `
-          <div class="scan-url-row" data-search="${this._esc(`${chName} ${ip} ${vendor} ${model}`.toLowerCase())}" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px; background: var(--bg-card-hover, rgba(255,255,255,0.03)); border-radius: var(--radius-sm, 6px); border: 1px solid var(--border);">
-            <div style="display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;">
-              <span class="badge" style="font-size: 0.65rem; font-family: var(--font-mono); padding: 2px 6px; background: var(--accent-dim, rgba(0,200,255,0.15)); color: var(--accent, #00c8ff); font-weight: 700;">CH ${ch.channel}</span>
-              <span style="font-weight: 600; font-size: 0.8rem; color: var(--text, #fff); white-space: nowrap;">${this._esc(chName)}</span>
-              <span class="badge" style="font-size: 0.62rem; padding: 1px 5px; background: rgba(255,255,255,0.08); color: var(--text-2, #aaa);">${this._esc(codec)}</span>
-              <span class="scan-url-text" title="${this._esc(chUrl)}" style="font-size: 0.68rem; color: var(--text-3, #777); font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1;">${this._esc(chUrl)}</span>
-            </div>
-            <button class="btn-use-url" data-url="${this._esc(chUrl)}" data-name="${this._esc(chName)}" data-ip="${this._esc(ip)}" style="padding: 4px 10px; font-size: 0.72rem; font-weight: 600; background: var(--accent, #00c8ff); color: #000; border: none; border-radius: 4px; cursor: pointer; flex-shrink: 0;">+ Use Camera</button>
-            <button class="btn-add-scanned" data-url="${this._esc(chUrl)}" data-name="${this._esc(chName)}" data-ip="${this._esc(ip)}" title="Add this camera now, with this name" style="padding: 4px 10px; font-size: 0.72rem; font-weight: 600; background: var(--green, #22c55e); color: #000; border: none; border-radius: 4px; cursor: pointer; flex-shrink: 0;">+ Add</button>
-          </div>
-        `;
-      }).join('');
+  // The server keeps finished scans only for a while; this one is no longer there.
+  _scanJobGone() {
+    const s = this._scan;
+    const hadRows = !!s.job;
+    this._scanStopPolling();
+    s.jobId = null;
+    this._scanStoreJobId(null);
+    if (hadRows) {
+      const wasRunning = s.job.state === 'running';
+      s.job = { ...s.job, state: wasRunning ? 'failed' : s.job.state };
+      // The progress block must stop saying "Reading names…" for a scan that is gone.
+      if (wasRunning) this._scanRenderProgress(s.job);
+      this._scanSetStatus('The system no longer keeps this scan. Start a new one to add cameras.', 'err');
+    } else {
+      this._scanSetStatus('');
+    }
+    this._scanUpdateControls();
+  },
 
-      item.innerHTML = `
-        <div class="scan-item-header" style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <span style="font-size: 1rem;">📹</span>
-            <div>
-              <span style="font-weight: 700; font-size: 0.9rem; color: var(--text, #fff);">${this._esc(vendor)}</span>
-              ${model ? `<span style="font-size: 0.72rem; color: var(--text-3, #888); margin-left: 6px;">(${this._esc(model)})</span>` : ''}
-            </div>
-          </div>
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <span class="scan-ip" style="font-weight: 700; font-family: var(--font-mono); color: var(--cyan, #00e5ff); font-size: 0.82rem;">${this._esc(ip)}:${port}</span>
-            <span class="badge badge-green" style="font-size: 0.65rem; padding: 2px 6px;">${channels.length} Live Channel${channels.length !== 1 ? 's' : ''}</span>
-          </div>
-        </div>
-        <div class="scan-urls" style="display: flex; flex-direction: column; gap: 6px;">${channelsHtml}</div>
-      `;
-      list.appendChild(item);
+  _scanApplyJob(job) {
+    const s = this._scan;
+    s.job = job;
+    this._scanRenderProgress(job);
+    this._scanRenderResults(job, false);
+    this._scanUpdateControls();
+  },
+
+  // ── Actions ───────────────────────────────────────────────────
+
+  // Called when the "Scan Cameras" tab is shown (and when Settings opens on that tab).
+  _openScannerTab() {
+    const s = this._scan;
+    this._scanUpdateControls();
+    this._scanGuard(this._scanLoadNetworks(), 'Loading the networks');
+    if (!s.jobId) s.jobId = this._scanStoredJobId();
+    // A job that was running when the page was left (or reloaded) is followed again;
+    // a finished one that is still on the page is left as it is.
+    if (this._scanCanResume()) this._scanStartPolling();
+  },
+
+  // Called when the Settings panel closes: stop asking, and do not leave a typed login
+  // sitting in the page.
+  _scanPanelClosed() {
+    this._scanStopPolling();
+    for (const id of ['scan-user', 'scan-pass']) {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    }
+    this._scanUpdateControls();
+  },
+
+  async _scanLoadNetworks() {
+    const s = this._scan;
+    let res = null;
+    let failure = '';
+    try {
+      res = await this._scanRequest('GET', '/api/scanner/networks');
+    } catch (e) {
+      failure = e.message;
+    }
+    if (res && (!res.ok || !res.body || !Array.isArray(res.body.networks))) {
+      failure = this._scanErrorText(res.body, res.status);
+    }
+    if (failure) {
+      s.networks = [];
+      s.limit = 0;
+      s.netError = failure;
+    } else {
+      s.networks = res.body.networks.filter(n => n && typeof n.cidr === 'string' && n.cidr);
+      s.limit = this._scanNum(res.body.limit);
+      s.netError = '';
+    }
+    this._scanRenderNetworks();
+  },
+
+  _scanNetIsChecked(net) {
+    const s = this._scan;
+    return s.netChecked.has(net.cidr) ? s.netChecked.get(net.cidr) : net.selected !== false;
+  },
+
+  _scanCheckedCidrs() {
+    return this._scan.networks.filter(n => this._scanNetIsChecked(n)).map(n => n.cidr);
+  },
+
+  async _scanStart() {
+    const s = this._scan;
+    if (s.starting || s.polling) return;
+    // The page lost contact with a scan that may still be running: show it again
+    // instead of starting a second one.
+    if (this._scanCanResume()) {
+      this._scanSetStatus('');
+      this._scanStartPolling();
+      return;
+    }
+    const form = this._scanStartBody(
+      this._scanCheckedCidrs(),
+      document.getElementById('scan-target')?.value,
+      document.getElementById('scan-user')?.value,
+      document.getElementById('scan-pass')?.value,
+      document.getElementById('scan-read-cameras')?.value,
+      s.networks.length > 0,
+    );
+    if (form.error) {
+      this._scanSetStatus(form.error, 'err');
+      document.getElementById(form.field)?.focus();
+      return;
+    }
+    s.starting = true;
+    this._scanUpdateControls();
+    this._scanSetStatus('Starting…');
+    let res = null;
+    let failure = '';
+    try {
+      res = await this._scanRequest('POST', '/api/scanner/scans', form.body);
+    } catch (e) {
+      failure = e.message;
+    }
+    s.starting = false;
+    const jobId = res ? this._scanJobIdFrom(res.body) : null;
+    if (res && res.ok && jobId) {
+      this._scanSetStatus('');
+      this._scanAttach(jobId);
+    } else if (res && res.status === 409 && jobId) {
+      // Only one scan runs at a time. Somebody (or this page before a reload) already
+      // started one: show that one.
+      this._toast('A scan is already running. Showing it.');
+      this._scanSetStatus('');
+      this._scanAttach(jobId);
+    } else {
+      let reason = failure || 'no answer';
+      if (res && res.ok) reason = 'the answer of the system had no job number';
+      else if (res) reason = this._scanErrorText(res.body, res.status);
+      this._scanSetStatus(`Scan not started: ${reason}`, 'err');
+      this._scanUpdateControls();
+    }
+  },
+
+  async _scanCancel() {
+    const s = this._scan;
+    if (!s.jobId || s.cancelling) return;
+    s.cancelling = true;
+    this._scanUpdateControls();
+    const gen = s.pollGen;
+    let res = null;
+    let failure = '';
+    try {
+      res = await this._scanRequest('POST', `/api/scanner/scans/${encodeURIComponent(s.jobId)}/cancel`, {});
+    } catch (e) {
+      failure = e.message;
+    }
+    s.cancelling = false;
+    if (res && !res.ok) failure = this._scanErrorText(res.body, res.status);
+    if (failure) {
+      this._scanSetStatus(`Cancel failed: ${failure}`, 'err');
+    } else if (gen === s.pollGen && res && res.body && typeof res.body === 'object' && res.body.state) {
+      // Same polling round as when Cancel was pressed: show the answer at once. The
+      // running poll then sees the ended job and stops itself.
+      this._scanApplyJob(res.body);
+    }
+    this._scanUpdateControls();
+  },
+
+  // "Clear": take the result off the page and forget the job.
+  _scanClear() {
+    const s = this._scan;
+    if (s.polling) return;
+    s.jobId = null;
+    this._scanStoreJobId(null);
+    this._scanResetRows();
+    const list = document.getElementById('scan-results');
+    if (list) this._scanFill(list, []);
+    for (const id of ['scan-results-wrap', 'scan-progress-wrap']) {
+      const el = document.getElementById(id);
+      if (el) el.hidden = true;
+    }
+    const filter = document.getElementById('scan-filter');
+    if (filter) filter.value = '';
+    this._scanSetStatus('');
+    this._scanUpdateControls();
+  },
+
+  // The rows a "select" button acts on: all of them, or with `scope` (one block) the rows
+  // inside it. While a search text is typed only the rows it shows count: a button must
+  // never tick rows the person cannot see.
+  _scanSelectableKeys(scope) {
+    const s = this._scan;
+    const searching = (document.getElementById('scan-filter')?.value || '').trim() !== '';
+    const root = scope || document.getElementById('scan-results');
+    if ((!scope && !searching) || !root) return Array.from(s.index.keys());
+    return Array.from(root.querySelectorAll('.scan-ch-row'))
+      .filter(row => !(searching && row.hidden))
+      .map(row => row.dataset.scanKey);
+  },
+
+  // Tick every row that is not offline and not yet a camera of this system. A channel whose
+  // device does not report whether it is online is ticked too: for such a device (many
+  // recorders) nothing would ever be ticked otherwise.
+  _scanSelectNew(scope) {
+    const s = this._scan;
+    let ticked = 0;
+    for (const key of this._scanSelectableKeys(scope)) {
+      const entry = s.index.get(key);
+      if (!entry) continue;
+      const view = this._scanChannelView(entry.dev, entry.ch, '');
+      if (view.selectable && !view.offline) { s.selected.add(key); ticked++; }
+    }
+    this._scanSyncChecks();
+    if (!ticked) this._toast('Nothing to select: every channel shown is offline or already added.');
+  },
+
+  _scanSelectNone() {
+    this._scan.selected = new Set();
+    this._scanSyncChecks();
+  },
+
+  async _scanAddSelected() {
+    const s = this._scan;
+    if (s.adding || !s.jobId || !s.job) return;
+    const { items, emptyKeys } = this._scanCollectItems();
+    for (const key of emptyKeys) s.results.set(key, { status: 'local_empty', detail: '', name: '' });
+    if (!items.length) {
+      this._scanRenderResults(s.job, true);
+      this._toast(emptyKeys.length ? 'Type a name for the ticked cameras first.' : 'Tick the cameras to add first.');
+      return;
+    }
+    s.adding = true;
+    this._scanUpdateControls();
+    let res = null;
+    let failure = '';
+    try {
+      res = await this._scanRequest('POST', `/api/scanner/scans/${encodeURIComponent(s.jobId)}/add`, { items }, this.SCAN_ADD_TIMEOUT_MS);
+    } catch (e) {
+      failure = e.message;
+    }
+    s.adding = false;
+    if (res && res.status === 404) failure = 'the system no longer keeps this scan; scan again';
+    else if (res && (!res.ok || !res.body || !Array.isArray(res.body.results))) failure = this._scanErrorText(res.body, res.status);
+    if (failure || !res) {
+      failure = failure || 'no answer';
+      // Nothing is known about the single rows: say so once, leave the ticks as they are.
+      this._scanSetStatus(`Cameras not added: ${failure}`, 'err');
+      this._toast(`Cameras not added: ${failure}`);
+    } else {
+      const tally = this._scanApplyAddResults(items, res.body.results);
+      const parts = [`${tally.added} added`];
+      if (tally.exists) parts.push(`${tally.exists} already there`);
+      if (tally.failed) parts.push(`${tally.failed} not added (see the rows)`);
+      this._scanSetStatus(parts.join(', ') + '.', tally.failed ? 'err' : 'ok');
+      this._toast(parts.join(', '));
+    }
+    if (s.job) this._scanRenderResults(s.job, true);
+    this._scanUpdateControls();
+    if (!failure && res) await this._scanRefreshJob();
+  },
+
+  // After "Add selected" the server's job knows which channels are cameras now. Fetch it
+  // once, so the counts on the page ("N already added") follow. When this fails nothing on
+  // the page changes: the rows already show the answer for each camera.
+  async _scanRefreshJob() {
+    const s = this._scan;
+    if (!s.jobId || s.polling) return;
+    const jobId = s.jobId;
+    const gen = s.pollGen;
+    let res = null;
+    try {
+      res = await this._scanRequest('GET', `/api/scanner/scans/${encodeURIComponent(jobId)}`);
+    } catch (e) {
+      console.warn('Scan: the counts could not be refreshed after adding:', e && e.message ? e.message : e);
+      return;
+    }
+    if (gen !== s.pollGen || jobId !== s.jobId) return;
+    if (res.status === 404) {
+      this._scanJobGone();
+      return;
+    }
+    if (!res.ok || !res.body || typeof res.body !== 'object' || !res.body.state) {
+      console.warn('Scan: the counts could not be refreshed after adding:', this._scanErrorText(res.body, res.status));
+      return;
+    }
+    this._scanApplyJob(res.body);
+  },
+
+  // "Scan this device with another login": put only this device in the form and move to
+  // the login fields. The person types the login and presses Start; nothing is sent here.
+  _scanPrefillDevice(ip) {
+    const s = this._scan;
+    for (const net of s.networks) s.netChecked.set(net.cidr, false);
+    this._scanRenderNetworks();
+    const target = document.getElementById('scan-target');
+    if (target) target.value = ip;
+    const pass = document.getElementById('scan-pass');
+    if (pass) pass.value = '';
+    const user = document.getElementById('scan-user');
+    if (user) {
+      user.value = '';
+      user.scrollIntoView({ block: 'center' });
+      user.focus();
+    }
+    this._scanSetStatus(`Type the login for ${this._scanText(ip)}, then press "Start scan". Only this device is scanned; the list below is replaced by the new result.`);
+  },
+
+  // ── Drawing ───────────────────────────────────────────────────
+
+  // New element with its text set as text (never as HTML).
+  _scanEl(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined && text !== null) el.textContent = this._scanText(text);
+    return el;
+  },
+
+  // Empties `parent` and puts `children` in. Only elements built by this page go in.
+  _scanFill(parent, children) {
+    parent.textContent = '';
+    for (const child of children) parent.appendChild(child);
+  },
+
+  // Starts one of the page's actions; a fault inside it is shown, not lost.
+  _scanGuard(promise, what) {
+    Promise.resolve(promise).catch(e => {
+      console.error(`Scan: ${what} failed:`, e);
+      this._scanSetStatus(`${what} failed on this page: ${e && e.message ? e.message : e}`, 'err');
+    });
+  },
+
+  _scanSetStatus(text, kind) {
+    const el = document.getElementById('scan-status');
+    if (!el) return;
+    el.textContent = text || '';
+    el.classList.toggle('is-error', kind === 'err');
+    el.classList.toggle('is-ok', kind === 'ok');
+  },
+
+  // Buttons follow the state: what can be pressed now, and what it will do.
+  _scanUpdateControls() {
+    const s = this._scan;
+    const start = document.getElementById('btn-scan-start');
+    const cancel = document.getElementById('btn-scan-cancel');
+    const clear = document.getElementById('btn-scan-clear');
+    const add = document.getElementById('btn-scan-add');
+    if (start) {
+      start.disabled = s.starting || s.polling;
+      start.textContent = s.starting ? 'Starting…' : (s.polling ? 'Scanning…' : (this._scanCanResume() ? 'Show scan again' : 'Start scan'));
+    }
+    if (cancel) {
+      cancel.hidden = !(s.polling && s.jobId);
+      cancel.disabled = s.cancelling;
+      cancel.textContent = s.cancelling ? 'Cancelling…' : 'Cancel';
+    }
+    if (clear) clear.disabled = s.polling;
+    const count = this._scanSelectedCount();
+    const countEl = document.getElementById('scan-selected-count');
+    if (countEl) countEl.textContent = count ? `${count} selected` : '';
+    if (add) {
+      const running = !!s.job && s.job.state === 'running';
+      add.disabled = s.adding || !s.jobId || !s.job || running || count === 0;
+      add.textContent = s.adding ? 'Adding…' : (count ? `Add selected (${count})` : 'Add selected');
+      add.title = running ? 'Cameras can be added when the scan has finished.' : '';
+    }
+  },
+
+  _scanSelectedCount() {
+    const s = this._scan;
+    let count = 0;
+    for (const key of s.selected) {
+      const entry = s.index.get(key);
+      if (entry && this._scanChannelView(entry.dev, entry.ch, '').selectable) count++;
+    }
+    return count;
+  },
+
+  // Make the tick boxes on the page match the remembered selection (no redraw needed).
+  _scanSyncChecks() {
+    const s = this._scan;
+    const list = document.getElementById('scan-results');
+    if (list) {
+      for (const box of list.querySelectorAll('[data-scan-role="check"]')) {
+        box.checked = !box.disabled && s.selected.has(box.dataset.scanKey);
+      }
+    }
+    this._scanUpdateControls();
+  },
+
+  _scanRenderNetworks() {
+    const s = this._scan;
+    const list = document.getElementById('scan-net-list');
+    if (!list) return;
+    const rows = [];
+    if (s.netError) {
+      rows.push(this._scanEl('div', 'scan-net-note is-error',
+        `The list of networks could not be loaded (${s.netError}). Type an address or range below, or start the scan to use this machine's networks.`));
+    } else if (!s.networks.length) {
+      rows.push(this._scanEl('div', 'scan-net-note', 'No network found on this machine. Type an address or range below.'));
+    }
+    for (const net of s.networks) {
+      const row = this._scanEl('label', 'scan-net-item');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = this._scanNetIsChecked(net);
+      box.dataset.scanNet = net.cidr;
+      const source = this.SCAN_SOURCE_LABELS[net.source] || net.source || '';
+      const meta = [net.interface, source, this._scanPlural(this._scanNum(net.addresses), 'address', 'addresses')]
+        .filter(Boolean).map(v => this._scanText(v)).join(' · ');
+      row.append(box, this._scanEl('span', 'scan-net-cidr', net.cidr), this._scanEl('span', 'scan-net-meta', meta));
+      rows.push(row);
+    }
+    this._scanFill(list, rows);
+    this._scanRenderNetTotal();
+  },
+
+  // Says how many addresses the ticked networks hold, and warns before the server has to
+  // refuse a scan that is too large.
+  _scanRenderNetTotal() {
+    const s = this._scan;
+    const el = document.getElementById('scan-net-total');
+    if (!el) return;
+    const total = this._scanAddressTotal(s.networks.filter(n => this._scanNetIsChecked(n)));
+    const over = s.limit > 0 && total > s.limit;
+    if (!s.networks.length) el.textContent = '';
+    else if (over) el.textContent = `${total} addresses ticked: more than the ${s.limit} one scan may cover. Untick a network.`;
+    else el.textContent = `${this._scanPlural(total, 'address', 'addresses')} ticked` + (s.limit ? ` (one scan may cover ${s.limit}).` : '.');
+    el.classList.toggle('is-error', over);
+  },
+
+  _scanRenderProgress(job) {
+    const s = this._scan;
+    const wrap = document.getElementById('scan-progress-wrap');
+    if (!wrap) return;
+    wrap.hidden = false;
+    wrap.classList.toggle('is-running', job.state === 'running');
+    wrap.classList.toggle('is-failed', job.state === 'failed');
+    this._setText('scan-phase', this._scanPhaseText(job));
+    this._setText('scan-elapsed', this._scanElapsedText(job));
+    this._setText('scan-counts', this._scanCountsText(job));
+    s.pct = this._scanProgressPct(job, s.pct);
+    const bar = document.getElementById('scan-progress-bar');
+    if (bar) bar.style.width = `${s.pct}%`;
+    document.getElementById('scan-progress')?.setAttribute('aria-valuenow', String(s.pct));
+    const warnBox = document.getElementById('scan-warnings');
+    if (warnBox) {
+      const warnings = (Array.isArray(job.warnings) ? job.warnings : []).filter(w => typeof w === 'string' && w);
+      this._scanFill(warnBox, warnings.map(w => this._scanEl('div', 'scan-warning', w)));
+      warnBox.hidden = warnings.length === 0;
+    }
+  },
+
+  // Draws the three groups. The list is rebuilt only when the devices changed (or `force`),
+  // and what the user ticked, typed, unfolded and where the cursor was is put back.
+  _scanRenderResults(job, force) {
+    const s = this._scan;
+    const list = document.getElementById('scan-results');
+    const wrap = document.getElementById('scan-results-wrap');
+    if (!list || !wrap) return;
+    const devices = Array.isArray(job.devices) ? job.devices : [];
+    this._setText('scan-count', this._scanSummaryText(job));
+    const sig = JSON.stringify([job.state, devices]);
+    if (!force && sig === s.lastSig) return;
+    s.lastSig = sig;
+    wrap.hidden = false;
+
+    const groups = this._scanGroupDevices(devices);
+    s.index = new Map();
+    const sections = [];
+    if (groups.recorders.length) {
+      sections.push(this._scanBuildSection('Recorders', groups.recorders.length,
+        groups.recorders.map(dev => this._scanBuildRecorder(dev))));
+    }
+    if (groups.cameraGroups.length || groups.folded.length) {
+      const count = groups.cameraGroups.reduce((sum, g) => sum + g.devices.length, 0)
+        + groups.folded.reduce((sum, f) => sum + f.count, 0);
+      sections.push(this._scanBuildSection('Cameras', count, [
+        ...groups.folded.map(f => this._scanBuildFoldedLine(f)),
+        ...groups.cameraGroups.map(g => this._scanBuildCameraGroup(g)),
+      ]));
+    }
+    if (groups.attention.length) {
+      sections.push(this._scanBuildSection('Needs attention', groups.attention.length,
+        groups.attention.map(dev => this._scanBuildAttentionRow(dev))));
+    }
+    if (!sections.length) {
+      sections.push(this._scanEl('div', 'scan-empty', job.state === 'running'
+        ? 'Nothing found yet…'
+        : 'Nothing was found. Check the networks or the address, and that this machine can reach the cameras.'));
     }
 
-    // Click handler for "Use Camera" buttons
-    list.querySelectorAll('.btn-use-url').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const url = btn.dataset.url;
-        const name = btn.dataset.name || `CAM_${btn.dataset.ip.replace(/\./g, '_')}`;
-        
-        // Auto-fill camera add form and switch to cameras tab
-        const nameEl = document.getElementById('new-cam-name');
-        const urlEl  = document.getElementById('new-cam-url');
-        if (nameEl) nameEl.value = name.replace(/\s+/g, '_').toUpperCase();
-        if (urlEl)  urlEl.value  = url;
-        
-        // Switch to cameras tab
-        document.querySelectorAll('.stab').forEach(b => b.classList.remove('active'));
-        document.querySelectorAll('.stab-content').forEach(c => c.classList.remove('active'));
-        const camTab = document.querySelector('.stab[data-stab="cameras"]');
-        if (camTab) camTab.classList.add('active');
-        document.getElementById('stab-cameras')?.classList.add('active');
-        this._toast(`Selected camera "${name}" → Cameras tab ready to add!`);
-      });
-    });
-
-    // "+ Add": add the camera straight from the result row, under the name shown.
-    list.querySelectorAll('.btn-add-scanned').forEach(btn => {
-      btn.addEventListener('click', () => this._addScannedCamera(btn));
-    });
-
-    // New results: start with the search box empty and everything visible.
-    const filterEl = document.getElementById('scan-filter');
-    if (filterEl) filterEl.value = '';
-    this._scanCountText = count.textContent;
+    const focus = this._scanRememberFocus(list);
+    const scrollTop = list.scrollTop;
+    this._scanFill(list, sections);
+    list.scrollTop = scrollTop;
+    this._scanApplyFilter();
+    this._scanRestoreFocus(list, focus);
+    this._scanUpdateControls();
   },
 
-  // Show only the result rows whose camera name, IP, vendor or model contains the text.
-  _filterScanResults(text) {
-    const q = (text || '').trim().toLowerCase();
-    let shown = 0, total = 0;
-    document.querySelectorAll('#scan-results .scan-item').forEach(item => {
-      let any = false;
-      item.querySelectorAll('.scan-url-row').forEach(row => {
-        total++;
-        const hit = !q || (row.dataset.search || '').includes(q);
-        row.style.display = hit ? 'flex' : 'none';
-        if (hit) { any = true; shown++; }
-      });
-      item.style.display = any ? 'flex' : 'none';
-    });
-    const count = document.getElementById('scan-count');
-    if (count) count.textContent = q ? `${shown} of ${total} channels match "${text.trim()}"` : (this._scanCountText || count.textContent);
+  // Which row field has the cursor, so a redraw during typing does not take it away.
+  _scanRememberFocus(list) {
+    const el = document.activeElement;
+    if (!el || !el.dataset || !el.dataset.scanRole || !list.contains(el)) return null;
+    const focus = { key: el.dataset.scanKey, role: el.dataset.scanRole, start: null, end: null };
+    if (focus.role === 'name') {
+      focus.start = el.selectionStart;
+      focus.end = el.selectionEnd;
+    }
+    return focus;
   },
 
-  async _addScannedCamera(btn) {
-    const url = btn.dataset.url;
-    const raw = btn.dataset.name || `CAM_${btn.dataset.ip.replace(/\./g, '_')}`;
-    // Same shape as names typed in the Cameras tab; anything that is not a letter, digit,
-    // dash or underscore becomes "_" so the name is safe in links.
-    const base = raw.trim().replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').toUpperCase()
-      || `CAM_${btn.dataset.ip.replace(/\./g, '_')}`;
-    // Never overwrite a different camera that already has this name (two recorders can both
-    // have a "Camera 01"): add _2, _3 … instead.
-    const existingUrl = n => this.cameras?.[n]?.config?.url;
-    let name = base;
-    for (let i = 2; existingUrl(name) && existingUrl(name) !== url; i++) name = `${base}_${i}`;
-    if (existingUrl(name) === url) { this._showToast(`"${name}" is already added`, 'ok'); return; }
+  _scanRestoreFocus(list, focus) {
+    if (!focus) return;
+    for (const el of list.querySelectorAll('[data-scan-role]')) {
+      if (el.dataset.scanKey !== focus.key || el.dataset.scanRole !== focus.role || el.disabled) continue;
+      // Without scrolling: the list was just put back where the person had scrolled it to,
+      // and focus() alone would jump back to this row on every redraw.
+      el.focus({ preventScroll: true });
+      if (focus.role === 'name' && focus.start !== null && typeof el.setSelectionRange === 'function') {
+        el.setSelectionRange(focus.start, focus.end);
+      }
+      return;
+    }
+  },
 
-    btn.disabled = true;
-    try {
-      const r = await this._authFetch('/api/cameras', {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ name, url, enabled: true, normal_context: '' }),
-      });
-      if (!r || !r.ok) throw new Error(r ? `server said ${r.status}` : 'not signed in');
-      btn.textContent = '✓ Added';
-      btn.style.opacity = '0.6';
-      this._showToast(`Camera "${name}" added`, 'ok');
-    } catch (e) {
-      btn.disabled = false;
-      this._showToast(`Could not add "${name}": ${e.message}`, 'err');
+  _scanBuildSection(title, count, children) {
+    const section = this._scanEl('div', 'scan-group');
+    section.append(this._scanEl('div', 'scan-group-title', `${title} (${count})`), ...children);
+    return section;
+  },
+
+  // One block that can be folded: a header line and the rows under it.
+  //  spec: { key, title, ip, meta: [text], badge: {text, cls} | null, message, rows: [el],
+  //          defaultOpen, canSelect }
+  _scanBuildItem(spec) {
+    const s = this._scan;
+    const open = s.open.has(spec.key) ? s.open.get(spec.key) : spec.defaultOpen;
+    const item = this._scanEl('div', 'scan-item');
+    item.dataset.scanItem = spec.key;
+    item.dataset.scanOpen = open ? '1' : '0';
+
+    const header = this._scanEl('div', 'scan-item-header');
+    const toggle = this._scanEl('button', 'scan-toggle', open ? '▾' : '▸');
+    toggle.type = 'button';
+    toggle.dataset.scanAction = 'toggle';
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    toggle.setAttribute('aria-label', 'Show or hide the rows');
+    header.append(toggle, this._scanEl('span', 'scan-dev-name', spec.title));
+    if (spec.ip) header.append(this._scanEl('span', 'scan-ip', spec.ip));
+    for (const text of spec.meta.filter(Boolean)) header.append(this._scanEl('span', 'scan-dev-meta', text));
+    if (spec.badge) header.append(this._scanEl('span', `badge ${spec.badge.cls}`, spec.badge.text));
+    if (spec.canSelect) {
+      const pick = this._scanEl('button', 'btn-ghost scan-mini', 'Select online, not yet added');
+      pick.type = 'button';
+      pick.title = this.SCAN_SELECT_HINT;
+      pick.dataset.scanAction = 'select-item';
+      header.append(pick);
+    }
+    item.append(header);
+    if (spec.message) item.append(this._scanEl('div', 'scan-dev-message', spec.message));
+
+    const body = this._scanEl('div', 'scan-item-body');
+    body.hidden = !open;
+    body.append(...spec.rows);
+    item.append(body);
+    return item;
+  },
+
+  _scanBuildRecorder(dev) {
+    const channels = this._scanSortedChannels(dev);
+    const online = channels.filter(c => c.online === true).length;
+    const added = channels.filter(c => c.configured_as).length;
+    const counts = channels.length
+      ? `${this._scanPlural(channels.length, 'channel', 'channels')} · ${online} online · ${added} already added`
+      : 'no channels read';
+    const rows = channels.map(ch => this._scanBuildChannelRow(dev, ch, `CH ${ch.number}`));
+    return this._scanBuildItem({
+      key: `rec:${dev.ip}`,
+      title: dev.name || dev.model || 'Recorder',
+      ip: dev.ip,
+      meta: [[dev.vendor, dev.name ? dev.model : ''].filter(Boolean).join(' · '), counts,
+        dev.login_label ? `read with ${dev.login_label}` : ''],
+      badge: dev.state === 'read' ? null : this._scanStateBadge(dev.state),
+      message: dev.state === 'read' ? '' : dev.message,
+      rows,
+      defaultOpen: true,
+      canSelect: rows.length > 0,
+    });
+  },
+
+  _scanBuildCameraGroup(group) {
+    const rows = [];
+    for (const dev of group.devices) {
+      const channels = this._scanSortedChannels(dev);
+      if (!channels.length) {
+        rows.push(this._scanBuildUnreadCameraRow(dev));
+        continue;
+      }
+      for (const ch of channels) {
+        rows.push(this._scanBuildChannelRow(dev, ch, channels.length > 1 ? `${dev.ip} · CH ${ch.number}` : dev.ip));
+      }
+    }
+    return this._scanBuildItem({
+      key: `model:${group.model}`,
+      title: group.model || 'Model not known',
+      ip: '',
+      meta: [this._scanPlural(group.devices.length, 'camera', 'cameras')],
+      badge: null,
+      message: '',
+      rows,
+      defaultOpen: rows.length <= this.SCAN_BIG_GROUP,
+      canSelect: group.devices.some(d => Array.isArray(d.channels) && d.channels.length > 0),
+    });
+  },
+
+  // A camera that was found but not read (too many single cameras for an automatic read,
+  // or reading was switched off): shown with the reason, nothing to tick.
+  _scanBuildUnreadCameraRow(dev) {
+    const row = this._scanEl('div', 'scan-plain-row');
+    row.dataset.search = [dev.ip, dev.name, dev.model].filter(Boolean).map(v => this._scanText(v)).join(' ').toLowerCase();
+    row.append(this._scanEl('span', 'scan-ip', dev.ip));
+    if (dev.name) row.append(this._scanEl('span', 'scan-ch-name', dev.name));
+    row.append(this._scanStateBadgeEl(dev.state));
+    row.append(this._scanEl('span', 'scan-dev-message',
+      dev.message || 'Not read. Choose "Read the name of every camera" above and scan again.'));
+    return row;
+  },
+
+  _scanBuildFoldedLine(folded) {
+    const who = folded.recorderName ? `${folded.recorderName} (${folded.recorderIp})` : folded.recorderIp;
+    const text = folded.count === 1
+      ? `1 camera is a channel of recorder ${who}`
+      : `${folded.count} cameras are channels of recorder ${who}`;
+    return this._scanEl('div', 'scan-fold-line', `${text}. Add them from the recorder's channels above.`);
+  },
+
+  _scanStateBadge(state) {
+    return {
+      text: this.SCAN_STATE_LABELS[state] || this._scanText(state || 'Unknown'),
+      cls: this.SCAN_STATE_BADGES[state] || 'badge-neutral',
+    };
+  },
+
+  _scanStateBadgeEl(state) {
+    const badge = this._scanStateBadge(state);
+    return this._scanEl('span', `badge ${badge.cls}`, badge.text);
+  },
+
+  _scanBuildChannelRow(dev, ch, label) {
+    const s = this._scan;
+    const view = this._scanChannelView(dev, ch, label);
+    s.index.set(view.key, { dev, ch });
+
+    const row = this._scanEl('div', 'scan-ch-row');
+    row.dataset.scanKey = view.key;
+    row.dataset.search = view.search;
+
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.className = 'scan-ch-check';
+    box.dataset.scanRole = 'check';
+    box.dataset.scanKey = view.key;
+    box.disabled = !view.selectable;
+    box.checked = view.checked;
+    box.setAttribute('aria-label', `Select ${view.label}`);
+
+    const main = this._scanEl('div', 'scan-ch-main');
+    main.append(this._scanEl('span', view.name ? 'scan-ch-name' : 'scan-ch-name is-missing', view.name || 'No name'));
+    for (const badge of view.badges) main.append(this._scanEl('span', `badge ${badge.cls}`, badge.text));
+    if (view.details) main.append(this._scanEl('span', 'scan-ch-details', view.details));
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = view.nameProblem ? 'input scan-ch-input is-error' : 'input scan-ch-input';
+    input.dataset.scanRole = 'name';
+    input.dataset.scanKey = view.key;
+    input.value = view.inputValue;
+    input.disabled = !view.selectable;
+    input.maxLength = this.SCAN_NAME_MAX_LEN;
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.setAttribute('aria-label', `Name to add ${view.label} under`);
+
+    const result = this._scanEl('span', 'scan-ch-result', view.result ? view.result.text : '');
+    if (view.result) result.classList.add(`is-${view.result.kind}`);
+
+    row.append(box, this._scanEl('span', 'scan-ch-num', view.label), main, input, result);
+    return row;
+  },
+
+  _scanBuildAttentionRow(dev) {
+    const row = this._scanEl('div', 'scan-att-row');
+    row.dataset.search = [dev.ip, dev.name, dev.model, dev.vendor, dev.state].filter(Boolean)
+      .map(v => this._scanText(v)).join(' ').toLowerCase();
+    const kind = dev.kind === 'recorder' ? 'Recorder' : (dev.kind === 'camera' ? 'Camera' : 'Device');
+    const head = this._scanEl('div', 'scan-att-head');
+    head.append(
+      this._scanEl('span', 'scan-ip', dev.ip),
+      this._scanEl('span', 'scan-dev-meta', [kind, dev.vendor, dev.model, dev.name].filter(Boolean).join(' · ')),
+      this._scanStateBadgeEl(dev.state),
+    );
+    const tried = dev.login_label ? ` Tried with ${dev.login_label}.` : '';
+    const message = this._scanEl('div', 'scan-dev-message', `${dev.message || 'No reason given.'}${tried}`);
+    const again = this._scanEl('button', 'btn-ghost scan-mini', 'Scan this device with another login');
+    again.type = 'button';
+    again.dataset.scanAction = 'rescan';
+    again.dataset.scanIp = String(dev.ip ?? '');
+    row.append(head, message, again);
+    return row;
+  },
+
+  // Search box: hide the rows that do not contain the text. While a search is typed every
+  // block is unfolded so a hit is never hidden inside a folded block.
+  _scanApplyFilter() {
+    const list = document.getElementById('scan-results');
+    if (!list) return;
+    const q = (document.getElementById('scan-filter')?.value || '').trim().toLowerCase();
+    for (const row of list.querySelectorAll('[data-search]')) {
+      row.hidden = !!q && !(row.dataset.search || '').includes(q);
+    }
+    for (const item of list.querySelectorAll('.scan-item')) {
+      const body = item.querySelector('.scan-item-body');
+      const rows = Array.from(item.querySelectorAll('[data-search]'));
+      const anyHit = rows.some(r => !r.hidden);
+      if (body) body.hidden = q ? !anyHit : item.dataset.scanOpen !== '1';
+      item.hidden = !!q && rows.length > 0 && !anyHit;
+    }
+  },
+
+  // ── Events ────────────────────────────────────────────────────
+
+  _scanBindEvents() {
+    const on = (id, type, fn) => document.getElementById(id)?.addEventListener(type, fn);
+    on('btn-scan-start', 'click', () => this._scanGuard(this._scanStart(), 'Starting the scan'));
+    on('btn-scan-cancel', 'click', () => this._scanGuard(this._scanCancel(), 'Cancelling the scan'));
+    on('btn-scan-clear', 'click', () => this._scanClear());
+    on('btn-scan-select-new', 'click', () => this._scanSelectNew(null));
+    on('btn-scan-select-none', 'click', () => this._scanSelectNone());
+    on('btn-scan-add', 'click', () => this._scanGuard(this._scanAddSelected(), 'Adding the cameras'));
+    on('scan-filter', 'input', () => this._scanApplyFilter());
+    on('scan-net-list', 'change', e => this._scanOnNetChange(e));
+    on('scan-results', 'change', e => this._scanOnListChange(e));
+    on('scan-results', 'input', e => this._scanOnListInput(e));
+    on('scan-results', 'click', e => this._scanOnListClick(e));
+    for (const id of ['scan-target', 'scan-user', 'scan-pass']) {
+      on(id, 'keydown', e => { if (e.key === 'Enter') this._scanGuard(this._scanStart(), 'Starting the scan'); });
+    }
+  },
+
+  _scanOnNetChange(e) {
+    const box = e.target;
+    if (!box || !box.dataset || box.dataset.scanNet === undefined) return;
+    this._scan.netChecked.set(box.dataset.scanNet, !!box.checked);
+    this._scanRenderNetTotal();
+  },
+
+  _scanOnListChange(e) {
+    const box = e.target;
+    if (!box || !box.dataset || box.dataset.scanRole !== 'check') return;
+    const s = this._scan;
+    if (box.checked) s.selected.add(box.dataset.scanKey);
+    else s.selected.delete(box.dataset.scanKey);
+    this._scanUpdateControls();
+  },
+
+  // A name was edited: remember it (the list is redrawn while the scan runs) and take
+  // away a "name taken / invalid" note that belonged to the old text.
+  _scanOnListInput(e) {
+    const input = e.target;
+    if (!input || !input.dataset || input.dataset.scanRole !== 'name') return;
+    const s = this._scan;
+    const key = input.dataset.scanKey;
+    s.names.set(key, input.value);
+    const old = s.results.get(key);
+    if (old && old.status !== 'added' && old.status !== 'exists') {
+      s.results.delete(key);
+      input.classList.remove('is-error');
+      const note = input.closest('.scan-ch-row')?.querySelector('.scan-ch-result');
+      if (note) {
+        note.textContent = '';
+        note.className = 'scan-ch-result';
+      }
+    }
+  },
+
+  _scanOnListClick(e) {
+    const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-scan-action]') : null;
+    if (!btn) return;
+    const action = btn.dataset.scanAction;
+    if (action === 'rescan') {
+      this._scanPrefillDevice(btn.dataset.scanIp || '');
+      return;
+    }
+    const item = btn.closest('.scan-item');
+    if (!item) return;
+    if (action === 'select-item') {
+      this._scanSelectNew(item);
+    } else if (action === 'toggle') {
+      const open = item.dataset.scanOpen !== '1';
+      item.dataset.scanOpen = open ? '1' : '0';
+      this._scan.open.set(item.dataset.scanItem, open);
+      btn.textContent = open ? '▾' : '▸';
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      this._scanApplyFilter();
     }
   },
 
@@ -4901,16 +6117,8 @@ const App = {
       }
     });
 
-    // Scanner actions
-    document.getElementById('btn-scan-network')?.addEventListener('click', () => this._runScan());
-    document.getElementById('btn-scan-clear')?.addEventListener('click', () => {
-      document.getElementById('scan-results-wrap').style.display = 'none';
-      document.getElementById('scan-results').innerHTML = '';
-      document.getElementById('scan-count').textContent = '0 cameras found';
-      const f = document.getElementById('scan-filter');
-      if (f) f.value = '';
-    });
-    document.getElementById('scan-filter')?.addEventListener('input', e => this._filterScanResults(e.target.value));
+    // Scanner actions (all in the "Camera scanner" section)
+    this._scanBindEvents();
 
     // Search inputs
     const alertSearchInput = document.getElementById('alert-search-input');

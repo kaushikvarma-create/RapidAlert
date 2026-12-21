@@ -342,14 +342,17 @@ Cameras live in `config/cameras.json`; any number is supported and nothing is ti
 
 An address typed in the dashboard may carry the login as usual; when it is the one in `.env`, the file gets `${CAMERA_USERNAME}:${CAMERA_PASSWORD}` in its place. A camera with a different login keeps it in its address (or uses names of its own, such as `${GATE_CAMERA_PASSWORD}`, added to `.env`: any `${NAME}` in an address is filled in from there). An address without a login is opened without one.
 
-**Scanner** (`backend/services/rtsp_scanner.py`, dashboard: *Scan Cameras*):
-* Suggests the Thor's own network first. Accepts a network (`192.168.1.0/24`), a single address, or a short form such as `192.168.1`. Refuses anything larger than a /22.
-* Finds devices by ONVIF discovery and by probing the RTSP port, then inspects only devices inside the network you named.
-* For Hikvision recorders it reads the channel list and **channel names** over ISAPI.
-* Results can be filtered by name, and added with **+ Add** (the camera name is taken from the channel name) or **+ Use Camera** (fills the form). **Remove All** clears the camera list after one confirmation.
+**Scanner** (`backend/scanner/`, dashboard: *Scan Cameras*):
+* Offers the networks the Thor reaches directly (its interfaces and on-link routes; never the hotspot or container bridges) and the private networks of cameras already added, all ticked. A network of any size, a single address, a range (`10.9.8.10-40`) or a short form such as `10.9.8` can be typed as well. One scan covers at most 4096 addresses.
+* Runs as a job in its own thread with a time limit (30 s by default, in `config/scanner.json`): the page shows the phase, a progress bar and the devices as they are found, and the scan can be cancelled. Only one scan runs at a time.
+* Finds devices by ONVIF discovery and by a paced probe of ports 554, 80 and 443, works out the maker without a login, then reads names and channels: Hikvision over ISAPI, Dahua / CP Plus over their CGI interface, other devices over ONVIF, and as a last resort one RTSP `DESCRIBE`. On a large site some answers to the discovery call are lost, so a device the port probe found that did not announce itself is sent the discovery question once more, alone, and given half a second to answer before it is looked at (`discovery_direct`, `discovery_direct_per_sec`, `discovery_direct_wait_sec` in `config/scanner.json`). The port probe never goes faster than `sweep_hosts_per_sec`, and slower when the machine's neighbour table is small.
+* A recorder is listed with all its channels, the offline ones too, under the **names set on the recorder**. A camera that is a channel of a found recorder is not offered a second time. Channels that are already cameras are marked. A channel nobody has named is suggested as `<recorder name or model>_CH<number>`; when several recorders would give the same word, the last number of the recorder's address is added (`<model>_<number>_CH<number>`).
+* Every device that was found is listed, also when it could not be read, with the reason (login needed, login rejected, not supported, no answer in time) and a button to scan it again with another login.
+* Tick the channels, change the suggested names if wanted, and press **Add selected**. An existing camera is never overwritten. The page never receives an address with a login; the address is put together on the server.
+* In the camera list, **Remove All** clears the list after one confirmation.
 
 > [!WARNING]
-> The scanner tries the stored camera logins on each device it inspects. Wrong passwords can lock a camera or recorder account, so scan only networks whose devices use those logins.
+> The scanner offers a login only to devices it has decided to read, in the scheme the device asks for, and **once per device per scan**: after one refusal nothing more is sent to that device. It uses the login typed for the scan, else the stored login the device's cameras already use, else stored login 1. Repeating scans with a wrong login can still reach the lock-out limit of a camera or recorder, one failed login per scan.
 
 ---
 
@@ -521,7 +524,7 @@ Optional keys read with defaults: `reporting_enabled`, `report_windows_hours`, `
 | :--- | :--- |
 | `config/cameras.json` | the camera list (see [Cameras](#-cameras-and-the-scanner)) |
 | `config/prompts.json` | `master` and `followup` prompt templates, and `master_scene_context` (the site description) |
-| `config/scanner.json` | scanner ports, timeouts and RTSP path templates |
+| `config/scanner.json` | scanner time limits, ports, pace of the port probe, and whether single cameras are read |
 | `config/whatsapp.json` | WhatsApp alert settings (no credentials) |
 | `config/clips.json` | video clip and export settings (no credentials) |
 | `config/service_request.json` | facility-management ticket settings: endpoints, site codes, per-camera identifiers (no credentials) |
@@ -535,6 +538,7 @@ Every password, token and phone number lives in one file, `.env`, in the project
 | :--- | :--- |
 | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_RECIPIENTS` | WhatsApp alerts |
 | `CAMERA_USERNAME`, `CAMERA_PASSWORD` | the login the cameras share, written exactly as it stands in an RTSP address (a special character percent-encoded, e.g. `%40` for `@`). `config/cameras.json` refers to them as `${CAMERA_USERNAME}:${CAMERA_PASSWORD}` |
+| `CAMERA_USERNAME_2`, `CAMERA_PASSWORD_2`, … `_20` | further camera logins, written the same way. The scanner calls the pairs "stored login 1", "stored login 2", …. Adding a camera that was scanned with a typed login writes that login here as the next free pair, and the camera's address refers to it as `${CAMERA_USERNAME_2}:${CAMERA_PASSWORD_2}` |
 | `HOTSPOT_PASSWORD` | password of the Thor's own Wi-Fi hotspot, at least 8 characters. Changing it in the dashboard (Network) writes it here; without one the hotspot profile is left as it is |
 | `ADMIN_INITIAL_PASSWORD` | password of the `admin` account when it is first created (a database without an admin). If it is not set, a random one is made and written here. Changing the password in the dashboard does not change this line; it then no longer opens anything |
 | `MAIL_SENDER_PASSWORD` | Google app password of the account that sends the mails. Set it with `python3 scripts/mail_setup.py`, which tries the sign-in first and sends no mail; `--check` tries the saved one |
@@ -588,8 +592,11 @@ Admin routes need the bearer token from `POST /api/auth/login` (sessions last 24
 | `GET` | `/api/config`, `/api/prompts` | current settings and prompts | |
 | `POST` `PATCH` | `/api/config`, `/api/config/system` | change settings | ✔ |
 | `POST` | `/api/prompts` | change prompts | ✔ |
-| `GET` | `/api/scanner/subnet` | suggested networks to scan | |
-| `POST` | `/api/scanner/scan` | scan a network for cameras | ✔ |
+| `GET` | `/api/scanner/networks` | networks a scan can cover, and the address limit of one scan | ✔ |
+| `POST` | `/api/scanner/scans` | start a scan (`targets`, `username`, `password`, `read_cameras`); answers with the job id, or `409` with the id of the scan that is running | ✔ |
+| `GET` | `/api/scanner/scans/{job_id}` | state, progress and devices of a scan; never holds a login | ✔ |
+| `POST` | `/api/scanner/scans/{job_id}/cancel` | cancel a running scan | ✔ |
+| `POST` | `/api/scanner/scans/{job_id}/add` | add channels of a finished scan as cameras (`items`: `ip`, `channel`, `name`) | ✔ |
 | `GET` | `/api/network/status`, `/api/network/wifi/scan` | network state, visible Wi-Fi | |
 | `POST` | `/api/network/hotspot/{start,stop,config}` | hotspot control | ✔ |
 | `POST` | `/api/network/wifi/{connect,disconnect,forget}` | Wi-Fi client control | ✔ |

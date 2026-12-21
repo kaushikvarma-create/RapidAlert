@@ -8,7 +8,6 @@ Core business and hardware acceleration services:
 - Deadline-driven prioritized scheduler & follow-up engine
 - SQLite persistent analysis storage
 - Alert generation & WebSocket dispatch
-- RTSP / ONVIF network camera scanner
 - System hardware metrics monitor
 """
 from backend.services.alert_engine import AlertEngine
@@ -19,7 +18,6 @@ from backend.services.metrics_monitor import metrics_loop, get_gpu_util, get_cpu
 from backend.services.nvidia_ingest import NvidiaStreamCapture, is_nvidia_available
 from backend.services.prompt_manager import PromptManager
 from backend.services.result_store import ResultStore
-from backend.services.rtsp_scanner import RTSPScanner
 from backend.services.scene_trigger import SceneTriggerEngine
 from backend.services.scheduler import DeadlineScheduler
 from backend.services.storage import StorageManager
@@ -41,7 +39,6 @@ __all__ = [
     "is_nvidia_available",
     "PromptManager",
     "ResultStore",
-    "RTSPScanner",
     "SceneTriggerEngine",
     "DeadlineScheduler",
     "StorageManager",

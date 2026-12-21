@@ -11,6 +11,10 @@ get("NAME") returns, in order: the process environment variable if it is set, th
 
 A setting file in git can point at a value kept here by writing ${NAME}: expand() puts the
 value in when the setting is used, hide_login() takes a camera login out again when it is saved.
+
+Camera logins are numbered pairs: CAMERA_USERNAME / CAMERA_PASSWORD is pair 1,
+CAMERA_USERNAME_2 / CAMERA_PASSWORD_2 pair 2, and so on. camera_logins() lists them,
+login_placeholder() finds (or stores) the pair for a login.
 """
 
 from __future__ import annotations
@@ -18,8 +22,9 @@ from __future__ import annotations
 import os
 import re
 import threading
+import urllib.parse
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from backend.core.config import ROOT_DIR
 
@@ -86,16 +91,122 @@ def expand(text: str, path: Optional[Path] = None) -> str:
     return _NAME.sub(lambda m: get(m.group(1), "", path) or m.group(0), text)
 
 
+# ── Camera logins ────────────────────────────────────────────────
+# Values are stored as they stand in a stream address (percent-encoded: %40 for @).
+# Logins are compared decoded, so the same login is recognised however it was written.
+
+MAX_CAMERA_LOGINS = 20
+
+
+def camera_login_names(number: int) -> Tuple[str, str]:
+    """The two names of login pair `number`; pair 1 carries no number."""
+    if number == 1:
+        return CAMERA_LOGIN
+    return (f"{CAMERA_LOGIN[0]}_{number}", f"{CAMERA_LOGIN[1]}_{number}")
+
+
+def camera_login_label(number: int) -> str:
+    """What a person sees in place of the login."""
+    return f"stored login {number}"
+
+
+def _camera_login_values(path: Optional[Path] = None) -> List[Tuple[int, str, str]]:
+    """(number, user name, password) as stored, for every pair slot - empty text where nothing is set.
+
+    The file is looked at once for all slots (get() would look once per name).
+    """
+    stored = load(path)
+    slots = []
+    for number in range(1, MAX_CAMERA_LOGINS + 1):
+        user, password = (os.environ.get(name) or stored.get(name) or "" for name in camera_login_names(number))
+        slots.append((number, user, password))
+    return slots
+
+
+def _usable(value: str) -> bool:
+    """A value that can be part of a login: set, and not a ${NAME} that was never filled in."""
+    return bool(value) and "${" not in value
+
+
+def _stored_camera_logins(path: Optional[Path] = None) -> List[Tuple[int, str, str]]:
+    """The pairs that hold a complete login, as stored."""
+    return [slot for slot in _camera_login_values(path) if _usable(slot[1]) and _usable(slot[2])]
+
+
+def camera_logins(path: Optional[Path] = None) -> List[Tuple[str, str, str]]:
+    """The stored camera logins as (label, user name, password), decoded, pair 1 first.
+
+    A pair with a missing half is left out: half a login is never offered to a device.
+    """
+    return [(camera_login_label(number), urllib.parse.unquote(user), urllib.parse.unquote(password))
+            for number, user, password in _stored_camera_logins(path)]
+
+
+def _placeholder(number: int) -> str:
+    return "${%s}:${%s}" % camera_login_names(number)
+
+
+def login_placeholder(user: str, password: str, path: Optional[Path] = None) -> str:
+    """
+    "${CAMERA_USERNAME_n}:${CAMERA_PASSWORD_n}" for this login (user name and password as typed,
+    not encoded): the pair that already holds it, or else a new pair, which is written to the file.
+    Raises ValueError when the login is incomplete or every pair is in use.
+    """
+    if not user or not password:
+        raise ValueError("A camera login needs a user name and a password.")
+    slots = _camera_login_values(path)
+    for number, stored_user, stored_password in slots:
+        if (_usable(stored_user) and _usable(stored_password)
+                and urllib.parse.unquote(stored_user) == user and urllib.parse.unquote(stored_password) == password):
+            return _placeholder(number)
+    # A pair of which one half is set belongs to somebody's unfinished edit: it is not overwritten.
+    free = next((number for number, stored_user, stored_password in slots
+                 if not stored_user and not stored_password), None)
+    if free is None:
+        raise ValueError(f"All {MAX_CAMERA_LOGINS} camera login pairs in {ENV_PATH.name} are in use.")
+    names = camera_login_names(free)
+    set_values({names[0]: urllib.parse.quote(user, safe=""), names[1]: urllib.parse.quote(password, safe="")}, path)
+    return _placeholder(free)
+
+
+def _login_in_address(url: str) -> Optional[Tuple[int, int, str, str]]:
+    """(start, end, user name, password) of the "user:password" in an address, both decoded; None without one."""
+    start = url.find("://")
+    if start < 0:
+        return None
+    start += 3
+    # The login ends at the last '@' before the path begins.
+    ends = [position for position in (url.find(mark, start) for mark in "/?#") if position >= 0]
+    at = url.rfind("@", start, min(ends) if ends else len(url))
+    if at < 0:
+        return None
+    user, colon, password = url[start:at].partition(":")
+    if not colon:
+        return None
+    return start, at, urllib.parse.unquote(user), urllib.parse.unquote(password)
+
+
 def hide_login(url: str, path: Optional[Path] = None) -> str:
     """
-    A stream address as it is written to a file in git: the login kept here is replaced by
-    ${CAMERA_USERNAME}:${CAMERA_PASSWORD}. Another login, or none, stays as it is.
+    A stream address as it is written to a file in git: a login kept here is replaced by its
+    ${CAMERA_USERNAME_n}:${CAMERA_PASSWORD_n}. Another login, or none, stays as it is.
     """
-    user, password = (get(name, "", path) for name in CAMERA_LOGIN)
-    login = f"://{user}:{password}@"
-    if not isinstance(url, str) or not user or not password or login not in url:
+    if not isinstance(url, str) or "://" not in url:
         return url
-    return url.replace(login, "://${%s}:${%s}@" % CAMERA_LOGIN, 1)
+    logins = _stored_camera_logins(path)
+    found = _login_in_address(url)
+    if found is not None:
+        start, end, user, password = found
+        for number, stored_user, stored_password in logins:
+            if urllib.parse.unquote(stored_user) == user and urllib.parse.unquote(stored_password) == password:
+                return url[:start] + _placeholder(number) + url[end:]
+    # An address whose login could not be told apart from the rest (a '/' in the password):
+    # the login exactly as stored is still taken out.
+    for number, stored_user, stored_password in logins:
+        login = f"://{stored_user}:{stored_password}@"
+        if login in url:
+            return url.replace(login, "://" + _placeholder(number) + "@", 1)
+    return url
 
 
 def set_values(updates: Dict[str, str], path: Optional[Path] = None) -> None:

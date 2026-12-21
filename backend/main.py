@@ -60,13 +60,14 @@ from backend.core.config import (
     config_manager,
 )
 from backend.core.error_tracker import error_tracker
+from backend.core import env as env_file
+from backend.core.config import load_scanner_config
 
 # Schemas (Request and Response models)
 from backend.schemas.requests import (
     CameraBody,
     SystemConfigBody,
     PromptBody,
-    ScanBody,
     TestAlertBody,
     LoginBody,
     SetupAdminBody,
@@ -93,7 +94,6 @@ from backend.services.ws_manager import WSManager
 from backend.services.storage import StorageManager
 from backend.services.auth_service import AuthService
 from backend.services.reporting_service import ReportingService
-from backend.services.rtsp_scanner import RTSPScanner
 from backend.services.metrics_monitor import metrics_loop
 from backend.services.scene_trigger import SceneTriggerEngine
 from backend.services.watchdog import SystemWatchdog
@@ -106,6 +106,8 @@ from backend.services.container_manager import container_manager
 from backend.services.mediamtx_service import mediamtx_service, get_safe_cam_slug
 from backend.services.network_service import NetworkService
 from backend.core.shutdown_logger import log_system_event
+from backend.scanner import Login as ScanLogin, ScanService, ScannerDeps, build_router as build_scanner_router
+from backend.scanner.api import add_scanned_cameras, known_cameras as scanner_known_cameras
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -1406,42 +1408,42 @@ async def api_vlm_health():
 #  REST — RTSP / ONVIF Scanner
 # ══════════════════════════════════════════════════════════════
 
-_scan_lock = asyncio.Lock()
-_scan_running = False
+# The scan runs in the scanner's own thread (backend/scanner); the routes are in
+# backend/scanner/api.py. Here it is only joined to the rest: where the settings, the stored
+# logins and the camera list come from, and how a scanned camera becomes a camera of the system.
+
+def _scanner_logins() -> List[ScanLogin]:
+    return [ScanLogin(label, user, password) for label, user, password in env_file.camera_logins()]
 
 
-@app.get("/api/scanner/subnet")
-def api_scanner_subnet():
-    """Returns the auto-detected local /24 subnet."""
-    return {"subnet": RTSPScanner.local_subnet()}
+async def _scanner_add_cameras(requests: List[dict]) -> List[dict]:
+    """Adds scanned cameras the way /api/cameras does; the list is saved once and sent out once."""
+    outcomes, added = add_scanned_cameras(
+        requests,
+        camera_manager,
+        env_file.login_placeholder,
+        new_camera=lambda name, url: CameraBody(name=name, url=url).model_dump(),
+        name_key=get_safe_cam_slug,
+    )
+    if added:
+        _persist_cameras()
+        await ws_manager.broadcast({
+            "type": "cameras",
+            "data": camera_manager.get_config(),
+        })
+    return outcomes
 
 
-@app.post("/api/scanner/scan", dependencies=[Depends(require_admin)])
-async def api_scan(body: ScanBody):
-    """Run ONVIF WS-Discovery + TCP port 554 scan. May take 3-5 seconds."""
-    global _scan_running
-    subnet = None
-    if body.subnet and body.subnet.strip():
-        try:
-            subnet = RTSPScanner.normalize_subnet(body.subnet)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-    async with _scan_lock:
-        if _scan_running:
-            raise HTTPException(status_code=409, detail="Scan already running")
-        _scan_running = True
-    try:
-        creds = (body.username, body.password) if body.username else None
-        results = await RTSPScanner.full_scan(
-            subnet=subnet,
-            ws_timeout=body.ws_timeout,
-            port_timeout=body.port_timeout,
-            credentials=creds,
-        )
-        return {"found": results, "count": len(results)}
-    finally:
-        async with _scan_lock:
-            _scan_running = False
+scan_service = ScanService(
+    settings_provider=load_scanner_config,
+    logins_provider=_scanner_logins,
+    known_cameras_provider=lambda: scanner_known_cameras(camera_manager.get_config(), _scanner_logins()),
+    hotspot_interface_provider=lambda: network_service.wifi_interface,
+    # Names that give the same live-view address cannot both be cameras (see _scanner_add_cameras):
+    # with the same rule the scanner never suggests such a pair.
+    name_key=get_safe_cam_slug,
+)
+app.include_router(build_scanner_router(scan_service, require_admin, ScannerDeps(add_cameras=_scanner_add_cameras)))
 
 
 # ══════════════════════════════════════════════════════════════
