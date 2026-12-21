@@ -7,6 +7,7 @@ Comprehensive test script for RapidAlert refactoring:
 """
 from backend.core import env as env_file
 import os
+import pytest
 import sys
 from pathlib import Path
 
@@ -104,6 +105,7 @@ def test_error_tracker():
     print(f"Recorded error: {rec.id} | Component: {rec.component} | Effect: {rec.effect}")
     print("✅ Error Tracker verified successfully!")
 
+@pytest.mark.live_app
 def test_fastapi_endpoints():
     print("\n--- 4. Testing FastAPI App & REST Endpoints ---")
     from fastapi.testclient import TestClient

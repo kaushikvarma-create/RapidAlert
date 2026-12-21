@@ -26,6 +26,10 @@
 # ═══════════════════════════════════════════════════════════════════
 set -uo pipefail
 
+# Refuse to run from any checkout other than the one the service runs from (see scripts/tree_guard.sh).
+RAPIDALERT_TREE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$RAPIDALERT_TREE/scripts/tree_guard.sh"
+
 if [[ $EUID -ne 0 ]]; then
     echo "Run with sudo:  sudo $0"
     exit 1
