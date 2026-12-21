@@ -1,56 +1,59 @@
 """
 Service requests — raise a ticket in the facility-management system for an alert.
 
-For each alert of the configured severities (HIGH by default) this:
-  1. waits for the alert's video clip (clip_service makes it in the background),
-  2. uploads the alert picture and the clip through the system's media-upload endpoint
-     (multipart form: file, enterprise-code, property-id, media-type = image | video). The
-     endpoint stores the file and answers {"url": ..., "key": ...}; the file lands at
-         <enterprise_code>/<property_id>/<media-type>/<ms>_<file name>
-     With "media_bucket" set and an S3 key pair in .env the files go straight into that bucket
-     instead, under the same names,
-  3. POSTs one multipart form field, "ServeReqData", holding this JSON:
+WHAT IS SENT, for an alert of the configured severities (HIGH by default):
+  1. Pictures. With "pictures" above 1, that many of the frames the model was shown, spread
+     evenly from the first to the last (for a motion trigger: before, at and after it);
+     otherwise the one alert snapshot. Each goes to the system's media-upload endpoint as a
+     multipart form (file, enterprise-code, property-id, media-type = image | video), which
+     stores it and answers {"url": ..., "key": ...}. With "media_bucket" set and an S3 key
+     pair in .env the files go straight into that bucket instead, under the same names.
+     The video clip goes the same way unless "send_video" is off.
+  2. The request: one multipart form field, "ServeReqData", holding the JSON
          {"Title", "Description", "EnterpriseCode", "PropertyId", "Priority", "DeviceType",
           "Category", "BimIdentifier", "CDATE", "ImageUrl": [...], "videoUrl": [...]}
      plus the fixed "request_fields" of the settings. CDATE is the time of the alert in ms.
-     With "picture_field" set, the picture file itself goes in the same form under that
-     name: the system stores it with the request, and that copy is the one its own page shows.
+     With "picture_field" set, a picture file goes in the same form under that name: the
+     system stores it on the ticket, and that copy is the one its own page shows. With several
+     pictures it is one sheet of them side by side, kept under "max_request_bytes".
 
-Pictures: with "pictures" above 1, that many of the frames the model was given are sent, spread
-evenly from the first to the last (for a motion trigger: before, at and after the trigger). Each
-is uploaded and linked in ImageUrl, and the picture in the request itself is one sheet that
-shows them side by side in time order, kept under "max_request_bytes". With "send_video" off the
-clip is neither waited for nor uploaded.
+LOGIN. When "login_url" is set, {"username", "pass", "EntCode"} is posted there and the "token"
+of the answer goes with every upload and request (Authorization: Bearer), only to the server it
+came from. A token that is no longer accepted (HTTP 401) is renewed once. The two login values
+are in .env, already encrypted, and are sent as written (scripts/service_request_setup.py).
+Without "login_url", a fixed SERVICE_REQUEST_AUTHORIZATION from .env is sent, if there is one.
 
-Every site value (endpoints, enterprise code, property, category, the BIM identifier of each
-camera) is in config/service_request.json; nothing about the site is in this code.
+WHEN. One request per incident and at most one per camera in cooldown_sec. With
+"confirm_wait_sec" above 0 the first HIGH look of a camera does not raise the request at once:
+it waits for the next look of that camera. HIGH again raises it, with both descriptions; a
+re-check of the same incident that says LOW or MEDIUM drops it; and if no second look comes in
+that time it is raised anyway, so a re-check that could not run never costs a real alert.
 
-The media-upload endpoint may be on another server than the one that takes the requests.
+IF THE SYSTEM DOES NOT TAKE IT. A request is written to data/service_requests_pending.json
+before it is sent and removed once the system has it. While the system is away it is sent again
+every resend_every_sec for resend_hours, also after a restart of the backend. A request that
+went out and got no answer, or was going out when the backend stopped, may have been raised all
+the same: the resend pass first asks the system's own list ("lookup_url") and sends it again
+only if it is not there.
 
-When "login_url" is set, the system wants a login: {"username", "pass", "EntCode"} is posted
-there, the "token" of the answer is sent with every upload and request (Authorization: Bearer),
-and a token that is no longer accepted (HTTP 401) is renewed once. The two login values are in
-.env, already encrypted, and are sent as written there. The token goes only to the server it
-came from (scripts/service_request_setup.py). Without "login_url", a fixed SERVICE_REQUEST_AUTHORIZATION from .env
-is sent as the Authorization header, if there is one.
+ITS OWN THREAD. The rest of RapidAlert only calls post(), which hands the alert to the sender's
+own thread and returns at once. Everything else happens in that thread, on its own event loop
+with its own worker threads: reading the settings and the pending file, the wait for a second
+look, the uploads, the request, the resend pass. So nothing here can delay or break a check or
+an alert, however slow the outside system is. Every failure ends as a log line, an entry in the
+error log and a record in data/service_requests.jsonl, which keeps what was sent and what came
+back.
 
-A second look first: with "confirm_wait_sec" above 0, the first HIGH look of a camera does not
-raise the request at once. It waits for the next look of that camera: HIGH again raises it (with
-both descriptions), a re-check of the same incident that is not HIGH drops it, and if no second
-look comes in that time it is raised anyway, so a failed re-check never costs a real alert.
-
-One request per incident (follow-up checks do not raise another) and at most one per camera
-in cooldown_sec. A request is kept in data/service_requests_pending.json until the system has
-taken it: while the system does not answer it is sent again every resend_every_sec, for
-resend_hours, also after a restart of the backend. Nothing here can delay or break an alert: notify() only schedules a
-background task, and every failure ends as a log line and a record in
-data/service_requests.jsonl, which keeps what was sent and what came back.
+SETTINGS. Every site value (addresses, enterprise code, property, category, the BIM identifier
+of each camera) is in config/service_request.json; nothing about the site is in this code. That
+file and .env are read again for every alert, so both can be changed while the system runs.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import concurrent.futures
 import json
 import os
 import re
@@ -138,6 +141,9 @@ class ServiceRequestNotifier:
         self._token = ""
         self._token_for: Optional[Tuple[str, ...]] = None      # the login the token belongs to
         self._login_lock = threading.Lock()                    # requests run in worker threads
+        self._loop: Optional[asyncio.AbstractEventLoop] = None # the sender's own event loop ...
+        self._thread: Optional[threading.Thread] = None        # ... and the thread it runs in
+        self._start_lock = threading.Lock()
 
     # ── Settings ─────────────────────────────────────────────────────
 
@@ -173,6 +179,77 @@ class ServiceRequestNotifier:
             return None
         return None if str(cfg.get("media_upload_url") or "").strip() else "media_upload_url is empty in config/service_request.json"
 
+    # ── Its own thread ───────────────────────────────────────────────
+
+    def start(self) -> None:
+        """Starts the sender's thread, its event loop and the resend pass. Safe to call again."""
+        with self._start_lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            ready = threading.Event()
+
+            def run() -> None:
+                try:
+                    loop = asyncio.new_event_loop()
+                    asyncio.set_event_loop(loop)
+                    resend = loop.create_task(self.resend_loop())
+                    self._loop = loop
+                except Exception as e:
+                    self._loop = None
+                    print(f"[ServiceRequest] ❌ The sender's thread could not start: {type(e).__name__}: {e}")
+                    return
+                finally:
+                    ready.set()                 # whatever happened, the caller must not wait
+                try:
+                    loop.run_forever()
+                finally:
+                    waiting = [resend, *self._tasks]
+                    for task in waiting:
+                        task.cancel()
+                    loop.run_until_complete(asyncio.gather(*waiting, return_exceptions=True))
+                    loop.close()
+                    # What waited is in the pending file; in memory it would only block the next start.
+                    self._held.clear()
+                    self._sending.clear()
+
+            self._thread = threading.Thread(target=run, name="service-request", daemon=True)
+            self._thread.start()
+            ready.wait(5)
+
+    def stop(self) -> None:
+        """Stops the sender's thread. Requests that wait stay in the pending file."""
+        with self._start_lock:
+            thread, loop = self._thread, self._loop
+            self._thread = None
+        if thread is not None and thread.is_alive() and loop is not None:
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join(10)
+
+    def post(self, alert: dict, clip_task: Optional[asyncio.Future] = None, frames: Optional[List[str]] = None) -> None:
+        """
+        What the rest of the system calls for every alert: hands it to the sender's own thread
+        and returns at once. Never raises, never waits, never touches a file or the network.
+        """
+        try:
+            self.start()
+            clip: Optional[concurrent.futures.Future] = None
+            if clip_task is not None:
+                # The clip is made on the caller's event loop; its result crosses to ours through this.
+                clip = concurrent.futures.Future()
+
+                def done(task, clip=clip) -> None:
+                    try:
+                        clip.set_result(task.result())
+                    except asyncio.CancelledError:
+                        clip.cancel()
+                    except BaseException as e:
+                        clip.set_exception(e)
+
+                clip_task.add_done_callback(done)
+            self._loop.call_soon_threadsafe(self.notify, dict(alert), clip, list(frames) if frames else None)
+        except Exception as e:
+            print(f"[ServiceRequest] ⚠️ Could not hand the alert to the sender: {type(e).__name__}: {e}")
+
     # ── Deciding what is sent ────────────────────────────────────────
 
     def should_send(self, alert: dict, cfg: Dict[str, Any], now: Optional[float] = None) -> bool:
@@ -188,10 +265,11 @@ class ServiceRequestNotifier:
         cam = str(alert.get("cam") or "")
         return not (cooldown > 0 and now - self._last_sent.get(cam, 0.0) < cooldown)
 
-    def notify(self, alert: dict, clip_task: Optional[asyncio.Task] = None, frames: Optional[List[str]] = None) -> bool:
+    def notify(self, alert: dict, clip_task: Optional[Any] = None, frames: Optional[List[str]] = None) -> bool:
         """
-        Called for every alert, with the frames the model was given for it (base64 JPEG, in time
-        order). Returns True when a request was scheduled. Never raises, never waits.
+        Decides what happens with one alert, given the frames the model was shown for it (base64
+        JPEG, in time order). Runs on the sender's own event loop (see post()). Returns True when
+        a request was scheduled. Never raises.
         """
         try:
             cfg = self.load_config()
@@ -294,6 +372,8 @@ class ServiceRequestNotifier:
             clip_path = None
             if clip_task is not None and cfg.get("send_video", True):
                 try:
+                    if isinstance(clip_task, concurrent.futures.Future):       # made on another event loop
+                        clip_task = asyncio.wrap_future(clip_task)
                     info = await asyncio.wait_for(asyncio.shield(clip_task), timeout=float(cfg.get("clip_wait_sec") or 45))
                     clip_path = (info or {}).get("path")
                 except asyncio.CancelledError:
@@ -302,11 +382,13 @@ class ServiceRequestNotifier:
                     print(f"[ServiceRequest] ⚠️ The clip for {alert.get('cam')} was cancelled; sending without video")
                 except Exception as e:
                     print(f"[ServiceRequest] ⚠️ No clip for {alert.get('cam')} ({type(e).__name__}); sending without video")
-            self._keep(alert, clip_path, cfg)
+            self._keep(alert, clip_path, cfg, going_out=True)
             result = await asyncio.to_thread(self.submit, alert, cfg, clip_path)
             final = self._final(key, result)
             if final:
                 self._forget(key)
+            elif result.get("status") != NO_ANSWER:
+                self._going_out(key, False)                  # answered or never left: nothing to look up
             if not result.get("sent"):
                 then = "" if final else (" It is checked against the system's list and sent once more only if it is missing."
                                          if result.get("status") == NO_ANSWER
@@ -342,7 +424,12 @@ class ServiceRequestNotifier:
         except Exception as e:
             print(f"[ServiceRequest] ⚠️ Could not write {self.pending_path.name}: {type(e).__name__}: {e}")
 
-    def _keep(self, alert: dict, clip_path: Optional[str], cfg: Dict[str, Any]) -> None:
+    def _keep(self, alert: dict, clip_path: Optional[str], cfg: Dict[str, Any], going_out: bool = False) -> None:
+        """
+        Writes the request to the pending file (one entry per alert). `going_out` marks one that
+        is about to be sent: if the backend stops before the answer is handled, the system may
+        have it, so the resend pass asks the system's list before sending it again.
+        """
         fields = ("id", "event_id", "incident_id", "cam", "severity", "ts", "timestamp", "observation", "second_check",
                   "thumbnail_b64")
         kept = {k: alert[k] for k in fields if isinstance(alert.get(k), (str, int, float))}
@@ -350,7 +437,8 @@ class ServiceRequestNotifier:
             kept["pictures"] = alert["pictures"]
         until = float(alert.get("ts") or time.time()) + float(cfg["resend_hours"]) * 3600
         others = [x for x in self._pending() if str(x["alert"].get("id")) != str(alert.get("id"))]      # one entry per alert
-        self._write_pending(others + [{"alert": kept, "clip_path": str(clip_path) if clip_path else None, "until": until}])
+        self._write_pending(others + [{"alert": kept, "clip_path": str(clip_path) if clip_path else None, "until": until,
+                                       "going_out": going_out}])
 
     def _final(self, key: str, result: Dict[str, Any]) -> bool:
         """True when a request is finished with: raised, refused as such, or unanswered for the last allowed time."""
@@ -366,6 +454,14 @@ class ServiceRequestNotifier:
                 count = item["unanswered"] = int(item.get("unanswered") or 0) + 1
         self._write_pending(items)
         return count
+
+    def _going_out(self, key: str, going_out: bool) -> None:
+        """Notes on the kept request whether a send is under way whose end has not been seen yet."""
+        items = self._pending()
+        for item in items:
+            if str(item["alert"].get("id")) == key:
+                item["going_out"] = going_out
+        self._write_pending(items)
 
     def _forget(self, key: str) -> None:
         self._write_pending([x for x in self._pending() if str(x["alert"].get("id")) != key])
@@ -389,8 +485,9 @@ class ServiceRequestNotifier:
                 self._forget(key)
                 self._log_failure(alert, f"the system did not take it in {float(cfg['resend_hours']):g} hours; given up")
                 continue
-            if item.get("unanswered"):
-                # It went out once and got no answer. If the system raised it all the same, it is done.
+            if item.get("unanswered") or item.get("going_out"):
+                # It went out before, with no answer or with the backend stopped before the answer
+                # was handled. If the system raised it all the same, it is done.
                 found = await asyncio.to_thread(self.raised_already, cfg, alert)
                 if found:
                     self._forget(key)
@@ -400,6 +497,7 @@ class ServiceRequestNotifier:
                                          "notes": ["no answer when it was sent; found in the system's list afterwards"],
                                          "sent": True, "status": 200, "response": json.dumps({"SRId": found})})
                     continue
+            self._going_out(key, True)
             result = await asyncio.to_thread(self.submit, alert, dict(cfg, retry_now=False), item.get("clip_path"),
                                              record_failure=False)
             status = result.get("status") or 0
@@ -409,13 +507,22 @@ class ServiceRequestNotifier:
                 sent += bool(result.get("sent"))
                 if not result.get("sent"):
                     self._log_failure(alert, f"HTTP {status}: {str(result.get('response'))[:300]}")
+            elif status != NO_ANSWER:
+                self._going_out(key, False)
             if status == NO_ANSWER or (not final and (status == 429 or not 400 <= status < 500)):
                 break
         return sent
 
+    def _resend_wait(self) -> float:
+        """Seconds until the next resend pass; a setting that cannot be read must not end the passes."""
+        try:
+            return max(30.0, float(self.load_config().get("resend_every_sec") or 300))
+        except Exception:
+            return 300.0
+
     async def resend_loop(self) -> None:
         while True:
-            await asyncio.sleep(max(30.0, float(self.load_config().get("resend_every_sec") or 300)))
+            await asyncio.sleep(self._resend_wait())
             try:
                 await self.resend_pending()
             except Exception as e:
@@ -423,13 +530,26 @@ class ServiceRequestNotifier:
 
     @staticmethod
     def _log_failure(alert: dict, why: str, then: str = "") -> None:
-        """A ticket that was not raised goes to the error log, so it is seen without reading this service's own file."""
+        """
+        A ticket that was not raised goes to the error log, so it is seen without reading this
+        service's own file. It is written from a plain thread: the error log also pushes each
+        entry to the dashboard when it is called on a running event loop, and that must never be
+        this sender's loop, because the dashboard's connections belong to the main one.
+        """
+        def write() -> None:
+            try:
+                error_tracker.capture_error(
+                    f"Service request for the {alert.get('severity')} alert {alert.get('event_id') or alert.get('id')} was not raised: {why}{then}",
+                    component="ServiceRequest", function="submit", camera=alert.get("cam"),
+                    effect="The facility-management system has no ticket for this alert. Mail and dashboard are not affected.",
+                    error_type="ServiceRequestFailed")
+            except Exception:
+                pass
+
         try:
-            error_tracker.capture_error(
-                f"Service request for the {alert.get('severity')} alert {alert.get('event_id') or alert.get('id')} was not raised: {why}{then}",
-                component="ServiceRequest", function="submit", camera=alert.get("cam"),
-                effect="The facility-management system has no ticket for this alert. Mail and dashboard are not affected.",
-                error_type="ServiceRequestFailed")
+            writer = threading.Thread(target=write, name="service-request-log", daemon=True)
+            writer.start()
+            writer.join(10)
         except Exception:
             pass
 

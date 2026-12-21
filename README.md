@@ -13,7 +13,7 @@ RapidAlert watches RTSP cameras on a single **NVIDIA Jetson AGX Thor**. A small 
 
 This document is the overview and operations guide. For how each part works inside, see [docs/technical_deep_dive.md](docs/technical_deep_dive.md).
 
-> **Last checked against the code: 2026-11-21.** Numbers quoted as "measured" come from the site deployment on that day (24 cameras).
+> **Last checked against the code: 2026-12-18.** Numbers quoted as "measured" come from the site deployment on 2026-11-21 (24 cameras) unless another date is given.
 
 ---
 
@@ -101,7 +101,7 @@ One Python process (FastAPI on uvicorn, port 7000) runs everything except the mo
   * drift ≥ `dino_major_threshold` (0.06): major shift, priority 0
   * drift ≥ `dino_minor_threshold` (0.03): minor shift, priority 1
 * **Cooldown**: a camera cannot trigger again for `event_cooldown` seconds (15 s).
-* **Routine check**: a camera with no analysis for its `heartbeat_sec` (default `default_heartbeat_sec`, 300 s on site) gets a routine check at priority 2.
+* **Routine check**: a camera with no analysis for its `heartbeat_sec` (default `default_heartbeat_sec`, 300 s on site) gets a routine check at priority 2. A camera whose newest frame is older than 30 s has stopped sending: its last picture is not the current scene, so it is not checked. It is looked at again every 30 s and checked as soon as frames arrive.
 
 ### Tier 2: Vision-Model Reasoning
 The frames sent to the model depend on why the camera is being checked:
@@ -169,7 +169,7 @@ Trigger / follow-up / routine check
 * **Triggers are never dropped.** A newer trigger for the same camera replaces a queued one (the earliest trigger time is kept); a trigger that arrives while one is running for that camera runs right after it; a queued routine check for that camera is replaced by the trigger.
 * **Routine checks cannot fill every slot.** One model slot is always kept free for triggers and follow-ups.
 * **Routing follows measured speed.** Which slice is faster changes during the day (the slices share the GPU with decoding, live view and the desktop), so each shard's recent request times decide. The configured `weight` is only the starting guess until a shard has results.
-* **Health.** A shard that stops answering is suspended and probed in the background; it rejoins when a real probe passes. While a model is still loading, requests get a "warming up" placeholder instead of an error.
+* **Health.** A shard is suspended when all three tries of a request fail to connect, or when a request times out, and is checked in the background. After failed connections it rejoins as soon as its `/health` answers; after a timeout it rejoins only when a real one-token request succeeds. While a model is still loading, requests get a "warming up" placeholder instead of an error.
 
 `max_concurrent: 2` per shard is a calibrated value for this hardware and model; do not raise it without measuring.
 
@@ -181,7 +181,7 @@ The Thor's GPU is split into two hardware-isolated slices at boot by `scripts/cr
 
 | Slice | MIG profile | Compute | Used by |
 | :---: | :--- | :--- | :--- |
-| 0 | 83 (`2g.0gb+gfx`) | 12 SMs + graphics | desktop, the backend (decoding, DINOv2) and `rapidalert_vllm_0` (port 8000) |
+| 0 | 83 (`2g.0gb+gfx`), fallback 82 | 12 SMs + graphics | desktop, the backend (decoding, DINOv2) and `rapidalert_vllm_0` (port 8000) |
 | 1 | 78 (`1g.0gb+me`), fallback 80 (`1g.0gb`) | 6 SMs + media engine | `rapidalert_vllm_1` (port 8001) |
 
 The script waits for the driver, enables MIG, creates any missing slice, opens the `/dev/nvidia-caps` device nodes to containers and writes the slice UUIDs into `config/system.json`.
@@ -195,11 +195,11 @@ Memory is unified on the Thor (CPU and GPU share 122 GiB usable). Measured on 20
 ## 🔄 Follow-Ups and Alerts
 
 * **Severity policy**: the backend does not take the model's severity on trust. A flag the model returns counts only if it matches an item in that camera's own checklist. A matched priority item makes the result `HIGH` / `DANGER`; otherwise a matched routine item makes it `LOW` / `OK`; otherwise the model's own severity is used. `DANGER` with a lower severity is raised to `HIGH`.
-* **Alerts**: a result raises an alert when its severity is in `alert_severity_triggers` (`HIGH`, `MEDIUM`) or its safety is in `alert_safety_triggers` (`DANGER`, `WARNING`). The dashboard's alert list holds the latest 200 in memory and starts empty after a backend restart; the analyses behind them are stored and stay in the history and the reports.
-* **Follow-ups**: when a result is `HIGH` (or safety `DANGER`) the camera is checked again after `followup_interval_sec` (10 s) at priority 0. With `persistent_followup` on, this repeats while the result stays elevated, up to `followup_max_cycles` (6). It stops as soon as severity drops. The follow-up prompt includes what the previous check saw.
+* **Alerts**: a result raises an alert when its severity is in `alert_severity_triggers` (`HIGH`, `MEDIUM`) or its safety is in `alert_safety_triggers` (`DANGER`, `WARNING`). Every motion-trigger and follow-up result is also listed as an alert at its own severity, `LOW` included, so the list shows what each trigger turned out to be. The dashboard's alert list holds the latest 200 in memory and starts empty after a backend restart; the analyses behind them are stored and stay in the history and the reports.
+* **Follow-ups**: when a result is `HIGH` (or safety `DANGER`) the camera is checked again after `followup_interval_sec` (10 s) at priority 0. With `persistent_followup` on, this repeats while the result stays elevated, up to `followup_max_cycles` (6). It stops as soon as severity drops. The follow-up prompt includes what the previous check saw. Only one follow-up chain runs per camera: a further `HIGH` look of the same lasting scene is stored and shown but starts no second chain. A follow-up is skipped when no frame has arrived since the previous check.
 * **Per-camera policy**: `severe_incidents` and `low_incidents` in a camera's config are the two checklists the model is given for that camera.
 * **Video clips**: every `HIGH` and `MEDIUM` result gets a 12-second video clip that can be exported to S3 or elsewhere; see [Video clips](#video-clips).
-* **Service requests**: every `HIGH` alert can raise a ticket in the facility-management system with the picture and clip attached; see [Service requests](#service-requests-facility-management-tickets).
+* **Service requests**: a `HIGH` alert can raise a ticket in the facility-management system with pictures of the alert attached; see [Service requests](#service-requests-facility-management-tickets).
 * **WhatsApp**: every `HIGH` alert can also be sent to WhatsApp numbers through Meta's WhatsApp Business Cloud API, with the alert picture. Off until `config/whatsapp.json` is filled in; see [WhatsApp alerts](#whatsapp-alerts).
 
 ### Video clips
@@ -243,7 +243,18 @@ The module does not depend on the rest of RapidAlert (it needs only a frame buff
 
 ### Service requests (facility-management tickets)
 
-`backend/services/service_request.py` raises a ticket in the facility-management system for each `HIGH` alert. It waits for the alert's video clip, uploads the alert picture and the clip through the system's media-upload endpoint, then posts the request:
+`backend/services/service_request.py` raises a ticket in the facility-management system for a `HIGH` alert. It uses four calls of that system's API:
+
+| Call | Used for |
+| :--- | :--- |
+| `login_url` (`loginUser`) | a token, sent with every other call |
+| `media_upload_url` (`vi-media-upload`) | storing each picture (and the clip, when video is on); answers with its link |
+| `url` (`PostServiceRequest`) | the ticket itself, with the links and one picture file |
+| `lookup_url` (`GetServiceRequestTrx`) | only to check whether a ticket that got no answer was raised after all |
+
+**How it runs.** The rest of RapidAlert only calls `service_request.post()`, which hands the alert to the sender's own thread (`service-request`) and returns at once. That thread has its own event loop and its own worker threads. Reading the settings, the wait for a second look, the uploads, the request and the re-sending all happen there, so a slow or absent ticket system cannot delay a check, an alert or the dashboard. `config/service_request.json` and `.env` are read again for every alert: settings and the login can be changed while the system runs, with no restart. A change to the code itself needs a restart of the backend.
+
+What it does for an alert:
 
 * **Media:** each file is sent to `media_upload_url` as `multipart/form-data` with `file`, `enterprise-code`, `property-id` and `media-type` (`image` or `video`). The endpoint stores it in its own bucket as `<enterprise_code>/<property_id>/<media-type>/<ms>_<camera>.jpeg|mp4` and answers with the file's URL, which goes into the request. No bucket keys are needed on the Thor.
 * **Request:** `POST <url>` as `multipart/form-data` with one field, `ServeReqData`, holding the JSON `{"Title", "Description", "EnterpriseCode", "PropertyId", "Priority", "DeviceType", "Category", "BimIdentifier", "CDATE", "ImageUrl": [...], "videoUrl": [...]}`, plus the fixed `request_fields`. `CDATE` is the time of the alert in milliseconds.
@@ -253,10 +264,10 @@ The module does not depend on the rest of RapidAlert (it needs only a frame buff
 * **A second look first:** with `confirm_wait_sec` above 0 (90 here), the first `HIGH` look of a camera does not raise the request at once. The request waits for the next look of that camera, normally the follow-up check about 25 seconds later. `HIGH` again raises it, with both descriptions; a follow-up of the same incident that is not `HIGH` drops it; if no second look comes within that time it is raised anyway. A request that waits is already in the pending file, so a restart cannot lose it.
 * **How often:** one request per incident (follow-up checks do not raise another) and at most one per camera in `cooldown_sec` (600 s).
 * **If the upload fails**, the request is still sent, without the media links. If the clip is not ready within `clip_wait_sec` (45 s), it is sent with the picture only.
-* **If the system does not answer:** the request is kept in `data/service_requests_pending.json` and sent again every `resend_every_sec` (300 s) for `resend_hours` (24 h), also after a restart. The ticket carries the time of the alert, not of the sending. A request the system refuses as such (HTTP 400, 413, 422) is not sent again. One that went out and got no answer may already have been raised (the system has answered more than 30 seconds late). The next pass first asks the system's own list (`lookup_url`) whether a request with the same title and time is there; if it is, the request counts as raised, and only if it is missing is it sent once more.
-* **Record:** every request and the system's answer is appended to `data/service_requests.jsonl`. A request that could not be raised (the system did not answer after all retries, or refused it) is also written to the error log as `ServiceRequestFailed`.
+* **If the system does not answer:** the request is kept in `data/service_requests_pending.json` and sent again every `resend_every_sec` (300 s) for `resend_hours` (24 h), also after a restart. The ticket carries the time of the alert, not of the sending. A request the system refuses as such (HTTP 400, 413, 422) is not sent again. One that went out and got no answer, or was going out when the backend stopped, may already have been raised (the system has answered more than 30 seconds late). The next pass first asks the system's own list (`lookup_url`) whether a request with the same title and time is there; if it is, the request counts as raised; if it is missing, or the list cannot be read, it is sent once more.
+* **Record:** the first try of every request, and every request that went through, is appended to `data/service_requests.jsonl` with the system's answer (failed tries of the resend pass are not). A request that could not be raised (the system did not answer after all retries, or refused it) is also written to the error log as `ServiceRequestFailed`.
 
-Settings are in `config/service_request.json` (off by default).
+Settings are in `config/service_request.json`. The code's default is off; this site's file has it on.
 
 | Key | Meaning |
 | :--- | :--- |
@@ -271,6 +282,8 @@ Settings are in `config/service_request.json` (off by default).
 | `severities` (`["HIGH"]`), `priority_map` | which alerts raise a request, and the `Priority` word for each severity |
 | `category`, `camera_categories` | `Category`: the default, and per camera where it differs |
 | `bim_identifier`, `camera_bim_identifiers` | `BimIdentifier`: the default, and per camera |
+| `cooldown_sec` (600) | least time between two requests for one camera |
+| `clip_wait_sec` (45) | how long a request waits for its video clip, when `send_video` is on |
 | `resend_every_sec` (300), `resend_hours` (24) | how often and how long a request the system did not take is sent again |
 | `picture_field` | name of the form field that carries the picture file in the request itself; empty sends the links only |
 | `pictures` (1), `max_request_bytes` (1000000) | how many frames of the alert are sent, and the size the request with its picture sheet is kept under |
@@ -358,16 +371,16 @@ The rule is checked every 10 seconds. "Ethernet has internet" is NetworkManager'
 
 | Check | Action |
 | :--- | :--- |
-| Camera has no new frame for 15 s | warning in the error list; the camera connection recycles itself |
-| Half or more of the cameras stale (at least 2) | `CAMERA_BLACKOUT` email, and a `[RESOLVED]` email when they return |
+| Camera has no new frame for 15 s, or has sent none 2 minutes after it was started | warning in the error list when it stops and then once an hour; the camera connection recycles itself |
+| Half or more of the cameras stale (at least 2) | `CAMERA_BLACKOUT` email. A "recovered" email follows once fewer than that have been stale for 5 minutes, and a later blackout is mailed again |
 | Disk below 5% free | `STORAGE_CRITICAL` email, resolved at 10% |
 | Model container **crashed, exited or missing** | restarted or recreated; one email when it goes down (with the cause read from its log), one when it is serving again |
 | Stray processes from an earlier run | cleaned up every 30 s |
-| Containers up for 6 days | planned restart, one container at a time, the second at least 1 hour after the first is healthy again |
+| Containers up for 6 days | planned restart, one container at a time, the second at least 1 hour after the first is healthy again. It needs the *other* container to answer; the container's own state is not checked, so one that is up but not answering is restarted too. Switch: `maintenance_restart_enabled` |
 | `daily_digest_hour` (08:00) | 24-hour health digest email |
 
 Rules worth knowing:
-* The watchdog **never restarts a running container** because it is slow or a probe timed out. Only a container that died on its own is restarted.
+* The watchdog **never restarts a running container** because it is slow or a probe timed out. Two things restart a container: it died on its own, or the planned restart after 6 days up (table above).
 * At most 3 restarts per container in 10 minutes, and at least 30 seconds apart. If three in a row do not bring it back, one "not recovered, action needed" email is sent and restarts slow to one every 30 minutes.
 * Containers have **no Docker restart policy**, on purpose: with one, Docker started them at boot before the GPU slices existed and they failed forever. `run.sh` starts them after slicing.
 * A restart of the backend or of the Thor sends a `SYSTEM_RESTART` email, which says whether the previous shutdown was clean.
@@ -397,6 +410,8 @@ That is 8 reports a day. Which windows are sent is set by `report_windows_hours`
 
 Each report contains: headline counts, a written summary produced by the model, a numbered table of every camera with its peak person count and the time of that peak, the HIGH and MEDIUM incidents with a snapshot each (the 20 most important, HIGH before MEDIUM, shown in time order), and one card per camera with a short description of its period and up to two pictures. Pictures are shown whole, never cropped. In the PDF, each event the summary mentions is a link that jumps to that event's row in the incident table, followed by that row's number in brackets (the table's No. column), so the row can also be found in a PDF viewer that does not follow links.
 
+* The **HIGH** figure counts incidents, not checks: an incident that stays `HIGH` through its follow-up checks is one.
+* A report mail that cannot reach the mail server (no name resolution, no route, a connection dropped before the message is handed over) is tried again after 30, 60 and 120 s. A refusal by the mail server, such as a wrong password, is not repeated.
 * The last **210** reports are kept in `data/reports/` (about 26 days); older ones are deleted.
 * Branding: `report_site_name`, `report_provider_name`, `report_title`, `report_site_logo`, `report_provider_logo`.
 * On demand: the dashboard's Reports window, or `POST /api/reports/generate` with `{"shift_type": "CUSTOM", "start_ts": ..., "end_ts": ..., "send_email": false}`.
@@ -496,6 +511,8 @@ All in `config/`. The dashboard's settings pages edit these files (admin login n
 }
 ```
 
+`maintenance_restart_enabled` switches the planned 6-day restart of the model containers (see [Watchdog](#-watchdog-and-email-alerts)). `auto_start_vllm` (`true`) lets `run.sh` manage the model containers; with `false`, or with `./run.sh --no-vllm`, the launcher starts and removes none.
+
 Optional keys read with defaults: `reporting_enabled`, `report_windows_hours`, `report_24h_slot_hours`, `report_sender_email`, `report_email_recipients`, `watchdog_email_recipients`, `daily_digest_enabled`, `daily_digest_hour`, and the `report_*` branding keys.
 
 ### Other files
@@ -551,9 +568,14 @@ Admin routes need the bearer token from `POST /api/auth/login` (sessions last 24
 | `GET` | `/api/history` | analysis history (filters) | |
 | `GET` | `/api/incidents/{id}/frames`, `/api/incidents/{id}/frame/{idx}` | stored frames of a check | |
 | `GET` | `/api/alerts`, `/api/alerts/{id}` | alerts | |
+| `GET` | `/api/clips` | stored video clips, newest first | |
+| `POST` | `/api/clips/{name}/export` | copy a stored clip to the export destination | ✔ |
+| `POST` | `/api/cameras/{name}/clip` | cut a clip of the camera's last seconds now | ✔ |
 | `DELETE` | `/api/alerts` | clear alerts | ✔ |
 | `POST` | `/api/alerts/test` | raise a test alert | ✔ |
 | `GET` | `/api/errors`, `/api/errors/summary` | recorded errors | |
+| `GET` | `/api/errors/journal` | the newest complete error records, with stack trace and machine state | ✔ |
+| `GET` | `/api/blackbox/app-state` | what the backend is doing now: cameras sending, model servers answering, queue, overdue checks | |
 | `DELETE` | `/api/errors` | clear the error list | ✔ |
 | `GET` | `/api/config`, `/api/prompts` | current settings and prompts | |
 | `POST` `PATCH` | `/api/config`, `/api/config/system` | change settings | ✔ |
@@ -566,18 +588,18 @@ Admin routes need the bearer token from `POST /api/auth/login` (sessions last 24
 | `GET` | `/api/vlm/stats`, `/api/vlm/health`, `/api/health/vlm` | shard load and health | |
 | `POST` | `/api/vlm/probe` | probe the shards now | |
 | `GET` | `/api/vlm/containers` | container state | |
-| `POST` | `/api/vlm/containers/restart/{name}` | restart a model container | |
+| `POST` | `/api/vlm/containers/restart/{name}` | restart a model container | ✔ |
 | `GET` | `/api/reports`, `/api/reports/stats`, `/api/reports/{id}/pdf` | report archive | |
 | `POST` | `/api/reports/generate` | build a report now | |
 | `GET` | `/api/storage/stats`, `/api/archive/stats` | storage use | |
 | `GET` | `/api/watchdog/status` | watchdog summary | |
 | `POST` | `/api/watchdog/audit-containers`, `/api/watchdog/test-alert`, `/api/watchdog/send-daily-digest` | run a check or send a test mail | ✔ |
 | `POST` | `/api/watchdog/sweep-processes` | clean up stray processes now | |
-| `GET` `POST` | `/api/auth/{status,login,setup,logout,change-password}` | admin session | |
+| `GET` `POST` | `/api/auth/{status,login,setup,logout,change-password}` | admin session (`change-password` needs the login) | |
 | `WS` | `/ws` | live results, alerts, drift and stream state | |
 
 > [!WARNING]
-> Several routes that change things are **not** behind the admin login (report generation, container restart, model probe, process sweep), and a default admin account is created on first start. Treat the dashboard as trusted-network only, and change the admin password from the dashboard.
+> Several routes that change things are **not** behind the admin login (report generation, model probe, process sweep), and a default admin account is created on first start. Treat the dashboard as trusted-network only, and change the admin password from the dashboard.
 
 ---
 
@@ -595,7 +617,7 @@ The system runs as the `rapidalert` systemd service (`Restart=always`), which ru
 
 1. pre-flight checks and `scripts/system_health_audit.py --fix`;
 2. cleans up processes left by an earlier run;
-3. starts the model containers **one after another** through `scripts/start_vllm.sh`, waiting for each to be healthy (about 4 minutes each). Containers that are already healthy are left alone;
+3. starts each model container that is missing or has exited through `scripts/start_vllm.sh` (about 4 minutes until it answers). It does not wait for them: the backend starts at once and shows "warming up" until a model answers. A container that is running is left alone, whether it answers or not, with two exceptions: one that answers with a different model than `vllm_endpoints[i].model`, and one whose index is beyond `vllm_instances`, are removed (see [Model servers](#model-servers-vllm));
 4. pins the backend to slice 0 and starts it on port 7000.
 
 ```bash
@@ -705,10 +727,25 @@ Each printed reading ends with whatever was out of the ordinary at that moment (
 
 Logs: `/var/log/rapidalert-boot-guard.log`, `/var/log/rapidalert-thermal-guard.log`, `/var/log/nvidia-thor-mig.log`.
 
-### Recreating a model container
+### Model servers (vLLM)
+Two containers serve the vision model, one per GPU slice (see [GPU Slices](#-gpu-slices-mig)):
+
+| | Container 0 | Container 1 |
+| :--- | :--- | :--- |
+| Name | `rapidalert_vllm_0` | `rapidalert_vllm_1` |
+| Port | 8000 | 8001 |
+| GPU slice | 0: 12 SMs, shared with the backend and the desktop | 1: 6 SMs |
+
+* **Image and model:** `ghcr.io/nvidia-ai-iot/vllm:latest-jetson-thor` running `vllm serve` with `cyankiwi/Qwen3.5-9B-AWQ-4bit` (`model` of each entry in `vllm_endpoints`; `vllm_model` is the fallback and the name report text requests use, so keep them the same). The model files are read from `~/huggingface` on the Thor with `HF_HUB_OFFLINE=1`, so starting needs no internet.
+* **Launch command:** defined only in `scripts/start_vllm.sh <index>`. It removes any container of that name and starts a fresh one. Its settings come from `config/system.json`: `vllm_max_model_len` (6144), `vllm_max_seqs` (4), and per endpoint `gpu_utilization` (0.2) and `kv_cache_gb` (12). The GPU slice follows the index (container 0 on slice 0, container 1 on slice 1); `mig_uuid` is not part of the launch command (`run.sh` uses the first one to pin the backend). Fixed in the script: at most 5 images per request, eager mode, and no Docker restart policy.
+* **Who starts them:** `run.sh` when the service starts (missing or exited containers only), the watchdog when one crashes or exits while the backend runs, and the watchdog's planned restart after 6 days up. Apart from that planned restart, nothing restarts a container that is running, even one that does not answer.
+* **Is it working:** `docker ps`; `curl -s -o /dev/null -w '%{http_code}\n' localhost:8000/health` (and `8001`) prints `200` when the model answers; `shards_ok` in `curl -s localhost:7000/api/blackbox/app-state` is the number answering. The backend keeps working on one container: checks take turns on fewer slots.
+* **Up but never answering:** seen with container 1, whose log stops after start-up while it uses a full CPU core. It is not repaired when it happens; only the planned 6-day restart will restart it by itself. Restart it by hand (`docker restart rapidalert_vllm_1`, or recreate it as below) when someone can watch the machine: on 8 Dec 2026 the Thor stopped within a minute of such a restart.
+
+#### Recreating a model container
 Needed after changing a launch setting (context length, image limit, KV cache). Do one at a time so the other keeps serving:
 ```bash
-./scripts/start_vllm.sh 1     # wait until  curl -s localhost:8001/health  answers, about 4 minutes
+./scripts/start_vllm.sh 1     # wait until  curl -s -o /dev/null -w '%{http_code}' localhost:8001/health  prints 200, about 4 minutes
 ./scripts/start_vllm.sh 0
 ```
 

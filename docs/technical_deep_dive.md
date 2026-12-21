@@ -1,7 +1,7 @@
 # RapidAlert: Architectural & Technical Deep Dive
 ### Engineering reference: hybrid edge VLM surveillance on NVIDIA Jetson AGX Thor
 
-> **Last checked against the code: 2026-11-21.** The [README](../README.md) is the overview and operations guide; this document explains how each part works and why it is built that way. File and function names are given so each statement can be checked.
+> **Last checked against the code: 2026-12-18.** The [README](../README.md) is the overview and operations guide; this document explains how each part works and why it is built that way. File and function names are given so each statement can be checked.
 
 ---
 
@@ -30,6 +30,8 @@ RapidAlert splits the work:
 uvicorn runs with `--loop asyncio`, not uvloop: uvloop starts every subprocess with a full `fork()` of this multi-gigabyte, roughly 500-thread process, which froze the event loop for about a second per call. The network check alone runs about ten `nmcli`/`ip` commands every 10 s, so the loop was frozen most of the time (a status request took 4–14 s). asyncio's loop starts subprocesses with `vfork`/`posix_spawn`.
 
 Blocking work (decoding, DINOv2, JPEG encoding, SQLite writes, PDF rendering, SMTP) runs in worker threads so the event loop stays free for WebSocket and API traffic.
+
+The ticket sender (`backend/services/service_request.py`) goes one step further: it has a thread of its own, `service-request`, with its own event loop and its own worker threads. The main loop only hands it each alert (`post()`); see section 5.4.
 
 ---
 
@@ -129,9 +131,11 @@ If the model was still warming up and returned a placeholder, the result is not 
 
 2. **Consistency fix**: safety `DANGER` with a severity below HIGH becomes `HIGH`.
 3. **Storage**: the analysis row and the frames (480 px thumbnails) are written in a worker thread.
-4. **Alert engine**: raises an alert if severity or safety is in the configured trigger lists, and broadcasts over WebSocket.
+4. **Alert engine**: raises an alert if severity or safety is in the configured trigger lists, and broadcasts over WebSocket. Every motion-trigger and follow-up result also becomes an alert at its own severity, `LOW` included (`is_incident or is_followup`), which is how the ticket sender sees the re-check of a HIGH.
    Each alert is also handed to the outside notifier set with `AlertEngine.set_notifier()`: `WhatsAppNotifier.notify()` (`backend/services/whatsapp_notifier.py`). It returns at once and can never delay or fail an alert. It reads `config/whatsapp.json` and the credentials in `.env` (`backend/core/env.py`) on every call, sends only the configured severities (HIGH), skips follow-ups of an incident already sent and anything within `cooldown_sec` of the camera's last message, and does the sending in a background task: upload the alert JPEG to Meta (`POST /<phone_number_id>/media`, which returns a media ID, because the Thor has no public URL to link to), then one template message per recipient (`POST /<phone_number_id>/messages`). Network errors, 429 and 5xx are retried after 5, 20 and 60 s; other 4xx answers are refusals and are logged once with Meta's error code.
-5. **Follow-up**: if the result is HIGH/EXTREME or DANGER and raised an alert, a follow-up is scheduled after `followup_interval_sec`. A follow-up that is still elevated schedules the next, up to `followup_max_cycles`; one that is not ends the chain with a "resolved" log line.
+5. **Follow-up**: if the result is HIGH/EXTREME or DANGER and raised an alert, a follow-up is scheduled after `followup_interval_sec`. A follow-up that is still elevated schedules the next, up to `followup_max_cycles`; one that is not ends the chain with a "resolved" log line. One chain per camera: `_chain_until[cam]` is set when a chain starts and at every cycle (to that cycle's time plus 90 s) and cleared when the chain ends, and a first-look HIGH that arrives while it is set starts no second chain. The marker runs out by itself, so a chain that ends abnormally cannot leave the camera without follow-ups. Before, a lasting scene (haze in a room) opened a new 6-cycle chain with every trigger: 8 incidents and 48 follow-ups in 10 minutes, half the model capacity.
+
+**Frames of a stopped stream.** A camera whose stream has stopped keeps its last frames in the buffer. A routine check whose newest frame is older than 30 s (`STALE_FRAME_SEC`) is skipped and the camera is looked at again 30 s later; a follow-up with no frame newer than the previous check is skipped. Before, those frames were analysed every 5 minutes as the current scene, which raised a HIGH alert from a picture 9 hours old.
 
 **Video clips** (`backend/services/clip_service.py`). A clip is cut from the frame buffer (20 s per camera at 5 fps), and the timing decides the design. A motion-triggered result comes back 16 s after the trigger on average and up to 24 s, so by the time the model says HIGH the seconds before the trigger have already left the buffer. The frames are therefore copied when the job is built, not when the answer arrives:
 
@@ -143,7 +147,13 @@ If the model was still warming up and returned a placeholder, the result is not 
 
 `export_clip()` sends the MP4 and the JSON to S3 (boto3, with the key pair from `.env`), a directory or an HTTP endpoint and appends the result to the JSON's `exports` list. Failures are logged and returned, never raised. The older `ClipRecorder` (a short preview stitched from the analysed frames) is still used for results that get no real clip.
 
-**Service requests** (`backend/services/service_request.py`). After the alert is raised, `_analyze_job` hands it and the clip task to `service_request.notify()`. For a `HIGH` alert that is the first of its incident and outside the camera's cooldown, a background task waits for the clip (`clip_wait_sec`), then a worker thread sends the alert JPEG and the MP4 to the system's media-upload endpoint (`multipart/form-data`: `file`, `enterprise-code`, `property-id`, `media-type`), which stores each file in its own bucket and returns its URL, and then posts the ticket as `multipart/form-data` with the single field `ServeReqData` carrying those URLs. An upload failure does not stop the ticket. Network errors and 5xx answers are retried after 5, 20 and 60 s, and each attempt's outcome is appended to `data/service_requests.jsonl`. All site values are in `config/service_request.json`.
+**Service requests** (`backend/services/service_request.py`). After the alert is raised, `_analyze_job` calls `service_request.post(alert, clip_task, frames)`. That copies the alert dict, bridges the clip task to a `concurrent.futures.Future`, and schedules `notify()` on the sender's own event loop with `call_soon_threadsafe`; nothing else of the sender runs on the main loop. The sender's thread (`service-request`, started by `scheduler.start()`) runs that loop, the resend pass, and its own default executor for the blocking work.
+
+`notify()` decides. A `HIGH` alert that is the first of its incident and outside the camera's cooldown is either sent at once or, with `confirm_wait_sec` above 0, *held*: it is written to the pending file, its id is put in `_sending` so the resend pass leaves it alone, and a timer is started. The next alert of that camera settles it: HIGH (or EXTREME) again releases the first alert's request with "Second check N s later: …" appended; a follow-up of the same incident that says LOW or MEDIUM drops it; the timer releases it anyway. Replayed on 21 days of alerts this gave 14 requests where there would have been 43, and 6 false ones where there would have been 33; the cost is about 23 s on a confirmed request.
+
+Sending (`submit()`, in a worker thread): up to `pictures` of the frames the model was shown are uploaded to the media-upload endpoint (`multipart/form-data`: `file`, `enterprise-code`, `property-id`, `media-type`), which stores each and returns its URL; the request is then posted as `multipart/form-data` with `ServeReqData` carrying those URLs and, under `picture_field`, one JPEG sheet of the pictures side by side, because the system's own page shows only the picture stored with the request. An upload failure does not stop the request. With a `login_url` every call carries a bearer token from `login()`, renewed once on a 401.
+
+Failures: a request that did not get to the system (not resolved, refused, connect timeout) or got 429/5xx is retried after 5, 20 and 60 s and then stays in `data/service_requests_pending.json` for the resend pass (every `resend_every_sec`, for `resend_hours`). One that went out and got no answer, or was marked `going_out` when the backend stopped, may have been raised all the same, so the pass first asks the system's list (`raised_already()`, `lookup_url`) and sends it again only if it is missing, and at most once. HTTP 400, 413 and 422 are final. The first try of every request and every success is appended to `data/service_requests.jsonl` (failed tries of the resend pass are not). All site values are in `config/service_request.json`, read again for every alert.
 
 Follow-up frames span the time since the previous check, and the first label is marked "Previous check" only when a frame really sits within half a second of that moment.
 
@@ -163,7 +173,7 @@ $$\text{load score} = (\text{in flight} + \text{queued} + 1) \times \text{recent
 
 **Request.** OpenAI-style `/v1/chat/completions`: a system message, then for each frame a text label (`Frame 2 of 5 [t -2.0s (Onset)]:`) followed by the image, then the prompt. `max_tokens` 256, temperature 0.15, and `enable_thinking: false`, which keeps the reply short and JSON-only.
 
-**Health.** A background loop probes each shard. A shard that fails to connect or times out is suspended (`load score = ∞`) until a real one-token inference succeeds. If no shard is healthy, `analyze()` returns a "warming up" placeholder and checks `/health` directly so a freshly loaded model is used at once.
+**Health.** A background loop probes each shard. A shard is suspended (`load score = ∞`) when all three tries of a request fail to connect, or when a request times out. After failed connections a `/health` 200 brings it back; after a timeout it is marked suspect and comes back only when a real one-token inference succeeds. If no shard is healthy, `analyze()` returns a "warming up" placeholder and checks `/health` directly so a freshly loaded model is used at once.
 
 **Container settings** (`scripts/start_vllm.sh`, the single definition of the launch command):
 
@@ -236,7 +246,7 @@ MJPEG fallback: `FrameStore.get_frame_since()` blocks on a per-camera condition 
 Every 15 s: camera staleness, disk space, container audit, and the daily-digest clock. Every 30 s: a sweep for stray backend processes and launchers left by an earlier run.
 
 ### 9.2 Cameras and disk
-A camera with no frame for 15 s is logged as a warning (once a minute). When at least half the cameras (and at least 2) are stale, and the backend has been up 45 s, a `CAMERA_BLACKOUT` email is sent; when none are stale a `[RESOLVED]` email follows. Disk below 5% free raises `STORAGE_CRITICAL`, cleared at 10%.
+A camera with no frame for 15 s is logged as a warning when it stops and then once an hour (one line a minute per dead camera was 98% of the error log). A camera with no frame at all counts the same way 2 minutes after the process started, or after the first check that found it without frames if it was added later. When at least half the cameras (and at least 2) are stale, and the backend has been up 45 s, a `CAMERA_BLACKOUT` email is sent. The incident ends, with a "recovered" email, once the count has stayed below that level for 5 minutes; a later blackout is then mailed again. (It used to end only when no camera was stale, so with one camera down for days every later blackout was silent.) Disk below 5% free raises `STORAGE_CRITICAL`, cleared at 10%.
 
 ### 9.3 Containers
 ```
@@ -252,7 +262,7 @@ A camera with no frame for 15 s is logged as a warning (once a minute). When at 
                                (3 per 10 min, 30 s apart)
                                   │                 │
                                  yes                no → CRITICAL error recorded
-                                  ▼                      and emailed; restarts pause
+                                  ▼                      and emailed; one try per 30 min
               exited: docker restart
               missing: recreate with start_vllm.sh
                                   ▼
@@ -264,9 +274,9 @@ One recovery is handled per 15-second cycle, and a container whose state could n
 
 Three rules, each learned from an incident:
 
-* **A running container is never restarted by the watchdog.** Slow responses and probe timeouts are normal under load, and restarting a loaded model costs four minutes of capacity.
+* **A running container is never restarted by the watchdog for being slow.** The only restart of a running container is the planned one below. Slow responses and probe timeouts are normal under load, and restarting a loaded model costs four minutes of capacity.
 * **No Docker restart policy.** With `--restart unless-stopped`, Docker started the old container at boot one second before the GPU slices were created. It failed with "No CUDA GPUs are available", Docker restarted it forever, and `run.sh` saw a "running, still loading" container and left it alone (2026-11-20: 15 restarts, the shard never came up). Without a policy the container stays stopped at boot and `run.sh` starts a fresh one after slicing.
-* **Planned restarts are staggered.** After `maintenance_restart_interval_days` (6) of uptime a container is restarted, and the other one cannot be restarted until the first has been healthy for `maintenance_stagger_delay_sec` (1 hour).
+* **Planned restarts are staggered.** After `maintenance_restart_interval_days` (6) of uptime a container is restarted, and the other one cannot be restarted until the first has been healthy for `maintenance_stagger_delay_sec` (1 hour). The rule checks that the *other* container is running and answering, not the state of the one it restarts, so a container that is up but not answering is restarted by it too. `maintenance_restart_enabled` switches it off.
 
 ### 9.4 Emails
 `WatchdogEmailer` sends from a background thread so SMTP never blocks the loop, and retries a failed send for about 33 minutes (`_SEND_RETRY_DELAYS`).
@@ -290,7 +300,9 @@ One-shot fault mails from the error tracker use a growing wait per fault (10 min
 4. Build the camera table (table 1): serial number, camera, peak persons, peak time. Peak persons is the 95th percentile of the period's per-check person counts, so one miscount cannot set it; peak time is the first check in the period that saw that count (`HH:MM`, with the date when the period is longer than 24 hours, a dash when the peak is 0). There are no In, Out or zone columns: nothing counts entries or exits, and a camera's description appears only in its card title, when it has one.
 5. Ask the model for the written summary.
 6. Render the Jinja2 template to HTML and convert it to PDF with WeasyPrint.
-7. Record it in the `reports` table, email it with the PDF attached and the logos inline, and delete reports beyond the newest 210.
+7. Record it in the `reports` table, email it with the PDF attached and the logos inline, and delete reports beyond the newest 210. A network fault before the message is handed to the mail server is tried again after 30, 60 and 120 s (`_smtp_deliver`); a refusal, or a fault during the hand-over, is not repeated.
+
+The HIGH figure in the headline is the number of distinct incidents among the HIGH rows, not the number of rows: an incident that stays HIGH is re-checked up to 6 times.
 
 Report text requests go straight to a model container (`_llm_text`, with the model's "thinking" output turned off), not through the scheduler queue, with short timeouts. If the model does not answer, a fixed sentence is used for that camera and a statistics-based paragraph for the summary, so a report never fails for lack of the model.
 
@@ -385,6 +397,6 @@ Trigger-to-result includes the deliberate 5 s wait for the "after" frames and an
 | Trigger sampling | every 1.5 s, all cameras in one batch |
 | Trigger cooldown | 15 s per camera |
 | Model concurrency | 2 per container, 4 in total |
-| Model container start | about 4 minutes each, started one after another |
+| Model container start | about 4 minutes each; the launcher does not wait for them and leaves a running one alone, unless it serves another model |
 | Backend restart | about 30 s of dashboard downtime; containers keep running |
 | Watchdog cycle | 15 s |

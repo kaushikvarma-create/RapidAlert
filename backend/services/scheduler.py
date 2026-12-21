@@ -184,13 +184,13 @@ class DeadlineScheduler:
             asyncio.create_task(self._tune_loop(), name="scheduler-tune"),
             asyncio.create_task(self._metrics_loop(), name="scheduler-metrics"),
             asyncio.create_task(self._clip_pruner_loop(), name="scheduler-clip-pruner"),
-            asyncio.create_task(service_request.resend_loop(), name="service-request-resend"),
         ]
         print(
             f"[Scheduler] ✅ Started — {self._concurrency} workers, "
             f"min={self.MIN_WORKERS}, max={self._max_concurrency}, "
             f"endpoints={len(self.vlm_pool.endpoints)}"
         )
+        service_request.start()      # the ticket sender's own thread (it also re-sends kept requests)
 
     async def stop(self) -> None:
         self._running = False
@@ -649,8 +649,8 @@ class DeadlineScheduler:
                 clip_snapshot.cancel()
         if alert:
             # Ticket in the facility-management system (off unless config/service_request.json
-            # enables it). It waits for the clip itself, in its own background task.
-            service_request.notify(alert, clip_task, frames_b64)
+            # enables it). post() only hands the alert to the sender's own thread and returns.
+            service_request.post(alert, clip_task, frames_b64)
 
         # Persist to SQLite
         if self.storage:

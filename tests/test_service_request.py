@@ -918,3 +918,162 @@ def test_lookup_matches_title_and_time_and_tells_unknown_from_missing(tmp_path, 
     answers["status"] = 500
     assert n.raised_already(cfg, a) is None
     assert n.raised_already(dict(cfg, lookup_url=""), a) is None    # not configured
+
+
+# ── The sender's own thread ──────────────────────────────────────────
+
+def wait_until(condition, seconds=5.0):
+    import time
+    end = time.time() + seconds
+    while time.time() < end:
+        if condition():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_post_returns_at_once_and_a_slow_system_does_not_hold_up_the_caller(tmp_path):
+    import threading
+    import time
+    n = make(tmp_path)
+    seen = {}
+    decide = n.notify
+
+    def notify(*args):
+        seen["decided_in"] = threading.current_thread().name
+        return decide(*args)
+
+    def slow_post(cfg, payload, picture=None):
+        seen["sent_from"] = threading.get_ident()
+        time.sleep(0.6)                                   # the outside system takes its time
+        n.posts.append(payload)
+        return True, 200, "{}"
+
+    n.notify, n._post = notify, slow_post
+
+    async def caller():
+        ticks = 0
+        started = time.time()
+        n.post(alert())
+        took = time.time() - started
+        while not n.posts and time.time() - started < 5:
+            await asyncio.sleep(0.01)                     # the caller's loop keeps running meanwhile
+            ticks += 1
+        return took, ticks
+
+    try:
+        took, ticks = asyncio.run(caller())
+    finally:
+        n.stop()
+    assert took < 0.2 and ticks > 30 and len(n.posts) == 1
+    assert seen["decided_in"] == "service-request" and seen["sent_from"] != threading.get_ident()
+
+
+def test_second_look_works_across_posts_and_the_thread_stops_cleanly(tmp_path):
+    n = make(tmp_path, confirm_wait_sec=30)
+    try:
+        n.post(alert())
+        assert wait_until(lambda: "C_BLOCK_GF" in n._held) and n.posts == []
+        n.post(recheck("HIGH"))
+        assert wait_until(lambda: len(n.posts) == 1)
+        assert "Second check" in n.posts[0]["Description"]
+        thread = n._thread
+        n.start()                                         # already running: nothing new is started
+        assert n._thread is thread
+    finally:
+        n.stop()
+    assert not thread.is_alive()
+
+
+def test_clip_made_on_the_callers_loop_reaches_the_sender(tmp_path):
+    n = make(tmp_path)
+    clip = tmp_path / "c.mp4"
+    clip.write_bytes(b"v")
+
+    async def caller():
+        async def make_clip():
+            await asyncio.sleep(0.05)
+            return {"path": str(clip)}
+
+        n.post(alert(), asyncio.ensure_future(make_clip()))
+        for _ in range(300):
+            if n.posts:
+                break
+            await asyncio.sleep(0.01)
+
+    try:
+        asyncio.run(caller())
+    finally:
+        n.stop()
+    assert len(n.posts) == 1 and len(n.posts[0]["videoUrl"]) == 1
+
+
+def test_a_waiting_request_survives_the_thread_being_stopped(tmp_path):
+    import time
+    n = make(tmp_path, confirm_wait_sec=30)
+    n.post(alert(ts=time.time()))
+    assert wait_until(lambda: kept(n) == ["EVT-1"])
+    n.stop()
+    assert n.posts == [] and kept(n) == ["EVT-1"]            # still on disk for the next start
+    assert n._held == {} and n._sending == set()             # and nothing in memory that would block it
+    assert asyncio.run(n.resend_pending()) == 1 and len(n.posts) == 1 and kept(n) == []
+
+
+def test_failed_request_is_logged_from_a_plain_thread_not_from_the_senders_loop(tmp_path, monkeypatch):
+    import threading
+    from backend.services import service_request as sr
+    seen = []
+
+    def capture(message, **kw):
+        try:
+            asyncio.get_running_loop()
+            on_a_loop = True
+        except RuntimeError:
+            on_a_loop = False
+        seen.append((threading.current_thread().name, on_a_loop, message))
+
+    monkeypatch.setattr(sr.error_tracker, "capture_error", capture)
+    n = make(tmp_path)
+    n._post = lambda cfg, payload, picture=None: (False, 400, "bad request")
+    try:
+        n.post(alert())
+        assert wait_until(lambda: len(seen) == 1)
+    finally:
+        n.stop()
+    thread, on_a_loop, message = seen[0]
+    assert thread == "service-request-log" and on_a_loop is False and "bad request" in message
+
+
+def test_request_that_was_going_out_is_looked_up_before_it_is_sent_again(tmp_path):
+    import time
+    n = make(tmp_path, confirm_wait_sec=30)
+    asked = []
+    n.raised_already = lambda cfg, a: asked.append(a["id"]) or "SR-77"
+    cfg = n.load_config()
+    n._keep(alert(id="held", ts=time.time()), None, cfg)                       # waited for its second look, never sent
+    n._keep(alert(id="out", ts=time.time()), None, cfg, going_out=True)        # the backend stopped while it was going out
+    assert asyncio.run(n.resend_pending()) == 2
+    assert asked == ["out"] and len(n.posts) == 1 and kept(n) == []            # "held" is sent, "out" was already raised
+
+
+def test_going_out_mark_is_on_only_while_the_end_of_a_send_is_unknown(tmp_path):
+    import json, time
+    n = make(tmp_path)
+    marks = lambda: [bool(x.get("going_out")) for x in json.loads(n.pending_path.read_text())]
+    during = []
+    n._post = lambda cfg, payload, picture=None: during.append(marks()) or (False, 503, "busy")
+    asked = []
+    n.raised_already = lambda cfg, a: asked.append(a["id"]) or ""
+    asyncio.run(n._run(alert(ts=time.time()), n.load_config(), None))
+    assert during[0] == [True] and marks() == [False]          # on while it is out, off once the system answered
+    during.clear()
+    assert asyncio.run(n.resend_pending()) == 0
+    assert asked == [] and during == [[True]] and marks() == [False]      # no lookup for an answered one; marked again while out
+
+
+def test_resend_pass_survives_a_setting_it_cannot_read(tmp_path):
+    n = make(tmp_path, resend_every_sec="soon")
+    assert n._resend_wait() == 300.0
+    assert make(tmp_path, resend_every_sec=45)._resend_wait() == 45.0 and make(tmp_path, resend_every_sec=1)._resend_wait() == 30.0
+    n.config_path.write_text('{"enabled": true, "severities": 5}')
+    assert n._resend_wait() == 300.0
