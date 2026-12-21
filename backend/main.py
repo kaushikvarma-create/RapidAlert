@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import faulthandler
 import json
 import os
 import sys
@@ -50,14 +49,10 @@ paths.ensure_runtime_dirs()
 from backend.core.config import (
     atomic_write_json,
     CONFIG_DIR,
-    DATA_DIR,
     FRONTEND_DIR,
-    LOGS_DIR,
-    DATABASE_PATH,
     CLIPS_DIR,
     SYSTEM_CONFIG_PATH,
     CAMERAS_CONFIG_PATH,
-    PROMPTS_CONFIG_PATH,
     DEFAULT_DASHBOARD_PORT,
     PREVIEW_FRAME_WIDTH,
     PREVIEW_JPEG_QUALITY,
@@ -91,66 +86,21 @@ from backend.schemas.responses import (
     ErrorSummaryResponse,
 )
 
-# Services
-from backend.services.camera_manager import CameraManager
-from backend.services.frame_store import FrameStore
-from backend.services.vlm_client import VLMPool
-from backend.services.prompt_manager import PromptManager
-from backend.services.result_store import ResultStore
-from backend.services.alert_engine import AlertEngine
-from backend.services.scheduler import DeadlineScheduler
-from backend.services.ws_manager import WSManager
-from backend.services.storage import StorageManager
-from backend.services.auth_service import AuthService
-from backend.services.reporting_service import ReportingService
-from backend.services.metrics_monitor import metrics_loop
-from backend.services.scene_trigger import SceneTriggerEngine
-from backend.services.watchdog import SystemWatchdog
-from backend.services.watchdog_emailer import WatchdogEmailer
-from backend.services.whatsapp_notifier import whatsapp_notifier
+# Services (built in backend/app/container.py; the names below are used by the routes)
 from backend.services.clip_service import clip_service
-from backend.services.blackbox import blackbox, read_sample as blackbox_read_sample
-from backend.services.diagnostics import Diagnostics
-from backend.services.container_manager import container_manager
-from backend.services.mediamtx_service import mediamtx_service, get_safe_cam_slug
-from backend.services.network_service import NetworkService
+from backend.services.blackbox import read_sample as blackbox_read_sample
+from backend.services.mediamtx_service import get_safe_cam_slug
 from backend.core.shutdown_logger import log_system_event
 from backend.scanner import Login as ScanLogin, ScanService, ScannerDeps, build_router as build_scanner_router
 from backend.scanner.api import add_scanned_cameras, known_cameras as scanner_known_cameras
+from backend.app import lifecycle
+from backend.app.container import build_services
+from backend.app.lifecycle import ShutdownState
 
 
 # ══════════════════════════════════════════════════════════════════
 #  Singletons Initialization & Security
 # ══════════════════════════════════════════════════════════════════
-
-sys_cfg = config_manager.get()
-config_manager.finish_start()       # last good copy of config/system.json; a bad file is recorded
-
-frame_store = FrameStore(sys_cfg.frame_width, sys_cfg.jpeg_quality)
-camera_manager = CameraManager(CAMERAS_CONFIG_PATH, frame_store)
-vlm_pool = VLMPool([ep.model_dump() for ep in sys_cfg.vllm_endpoints])
-result_store = ResultStore()
-alert_engine = AlertEngine()
-ws_manager = WSManager()
-storage = StorageManager(DATABASE_PATH)
-auth_service = AuthService(DATABASE_PATH)
-reporting_service = ReportingService(DATABASE_PATH, SYSTEM_CONFIG_PATH, vlm_pool, frame_store)
-watchdog_emailer = WatchdogEmailer(
-    db_path=DATABASE_PATH,
-    config_path=SYSTEM_CONFIG_PATH,
-    camera_manager=camera_manager,
-    frame_store=frame_store,
-    vlm_pool=vlm_pool,
-)
-prompt_manager = PromptManager(
-    PROMPTS_CONFIG_PATH,
-    cameras_config_provider=camera_manager.get_config,
-)
-network_service = NetworkService(
-    config_manager=config_manager,
-    broadcaster=ws_manager.broadcast,
-    dashboard_port=sys_cfg.dashboard_port,
-)
 
 security = HTTPBearer(auto_error=False)
 
@@ -178,22 +128,6 @@ async def require_admin(
             headers={"WWW-Authenticate": "Bearer"},
         )
     return username
-scheduler = DeadlineScheduler(
-    camera_manager=camera_manager,
-    frame_store=frame_store,
-    vlm_pool=vlm_pool,
-    prompt_manager=prompt_manager,
-    result_store=result_store,
-    alert_engine=alert_engine,
-    initial_concurrency=sys_cfg.initial_concurrency,
-    max_concurrency=sys_cfg.max_concurrency,
-    broadcast_fn=ws_manager.broadcast,
-    storage=storage,
-    default_heartbeat_sec=sys_cfg.default_heartbeat_sec,
-)
-scheduler.incident_frames_max_sets = getattr(sys_cfg, "incident_frames_max_sets", 100000)
-scheduler.incident_frames_max_gb = getattr(sys_cfg, "incident_frames_max_gb", 11.5)
-alert_engine.set_broadcaster(ws_manager.broadcast)
 
 
 def _diag_cameras_online() -> str:
@@ -272,40 +206,36 @@ def _error_context() -> dict:
     return ctx
 
 
-diagnostics = Diagnostics(watchdog_emailer, cameras_online=_diag_cameras_online, shards_healthy=_diag_shards_healthy,
-                          app_state=_app_state, log_error=error_tracker.capture_error)
-alert_engine.set_notifier(whatsapp_notifier.notify)   # HIGH alerts to WhatsApp, if config/whatsapp.json enables it
-error_tracker.set_broadcaster(ws_manager.broadcast)
-error_tracker.set_watchdog_emailer(watchdog_emailer)
-error_tracker.set_context_provider(_error_context)
-
-scene_trigger = SceneTriggerEngine(
-    frame_store=frame_store,
-    camera_manager=camera_manager,
-    on_incident_callback=scheduler.queue_incident,
-    broadcast_fn=ws_manager.broadcast,
-    alert_engine=alert_engine,
-    model_name=sys_cfg.dinov2_model,
-    device="auto",
-    default_threshold=sys_cfg.scene_threshold,
-    major_threshold=sys_cfg.dino_major_threshold,
-    minor_threshold=sys_cfg.dino_minor_threshold,
-    semantic_interval=sys_cfg.semantic_interval,
-    event_cooldown=sys_cfg.event_cooldown,
+# The services: built in backend/app/container.py, still here at import, in the same order and with the same
+# arguments and back-wiring as when the block stood in this file. RAPIDALERT_PROFILE picks the profile
+# (default production; `selftest` is backend/app/profiles.py).
+services = build_services(
+    cameras_online=_diag_cameras_online,
+    shards_healthy=_diag_shards_healthy,
+    app_state=_app_state,
+    error_context=_error_context,
 )
+sys_cfg = services.sys_cfg
+frame_store = services.frame_store
+camera_manager = services.camera_manager
+vlm_pool = services.vlm_pool
+result_store = services.result_store
+alert_engine = services.alert_engine
+ws_manager = services.ws_manager
+storage = services.storage
+auth_service = services.auth_service
+reporting_service = services.reporting_service
+watchdog_emailer = services.watchdog_emailer
+prompt_manager = services.prompt_manager
+network_service = services.network_service
+scheduler = services.scheduler
+diagnostics = services.diagnostics
+scene_trigger = services.scene_trigger
+watchdog = services.watchdog
+blackbox = services.blackbox
+container_manager = services.container_manager
+mediamtx_service = services.mediamtx_service
 
-watchdog = SystemWatchdog(
-    camera_manager=camera_manager,
-    frame_store=frame_store,
-    vlm_pool=vlm_pool,
-    ws_manager=ws_manager,
-    storage=storage,
-    watchdog_emailer=watchdog_emailer,
-    container_mgr=container_manager,
-    interval_sec=15.0,
-    broadcast_fn=ws_manager.broadcast,
-    incident_state_path=DATA_DIR / "watchdog_incidents.json",
-)
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -313,172 +243,15 @@ watchdog = SystemWatchdog(
 # ══════════════════════════════════════════════════════════════════
 
 _bg_tasks = []
-_is_shutting_down = False
-_crash_file = None                 # kept open for the life of the process (faulthandler writes to it)
-CRASH_LOG_PATH = LOGS_DIR / "crash_tracebacks.log"
-_CRASH_MARK = "=== RapidAlert backend started"
-
-
-def _report_previous_native_crash() -> None:
-    """If the previous run left a dump in crash_tracebacks.log (it died below Python), log it as an error now."""
-    try:
-        with open(CRASH_LOG_PATH, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - 256 * 1024))
-            text = f.read().decode("utf-8", "replace")
-    except OSError:
-        return
-    head, mark, after = text.rpartition(_CRASH_MARK)
-    if not mark:
-        return
-    started_line, _, dump = after.partition("\n")
-    dump = dump.strip()
-    if not dump:
-        return
-    first = dump.splitlines()[0]
-    error_tracker.capture_error(
-        message=f"The previous run ({started_line.strip(' =')}) died below Python: {first}. "
-                f"Where each thread was: {' | '.join(l.strip() for l in dump.splitlines()[1:14])}"[:1800],
-        component="Process",
-        effect=f"The backend was killed by a fault in native code and was restarted; full dump in {CRASH_LOG_PATH}",
-        severity="ERROR",
-        error_type="NativeCrash",
-    )
-
-
-def _install_crash_logging() -> None:
-    """
-    Route failures that would otherwise only reach the console (or nowhere) into the error log:
-    the dashboard's error list, logs/errors.log, logs/errors.jsonl and the error_logs table.
-
-      - a background thread dying on an uncaught exception
-      - an asyncio task or callback failing with nobody awaiting it (a background loop that
-        stops silently is the "it just stopped and we don't know why" case)
-      - an exception nobody caught on the main thread, and one raised where Python cannot
-        raise it (inside a destructor or a garbage-collection callback)
-      - a crash below Python (segmentation fault, abort, bus error in a video or maths
-        library): no exception exists, so where every thread was is dumped to
-        logs/crash_tracebacks.log, and the next start logs it as an error
-    Unhandled errors inside API requests are covered by _unhandled_api_error below.
-    """
-    global _crash_file
-    try:
-        _report_previous_native_crash()
-        _crash_file = open(CRASH_LOG_PATH, "a", encoding="utf-8")
-        _crash_file.write(f"\n{_CRASH_MARK} {time.strftime('%Y-%m-%d %H:%M:%S')} pid {os.getpid()} ===\n")
-        _crash_file.flush()
-        faulthandler.enable(file=_crash_file, all_threads=True)
-    except Exception as e:
-        print(f"[CrashLog] ⚠️ native-crash dumps are not being recorded: {type(e).__name__}: {e}")
-
-    def _main_hook(exc_type, exc, tb):
-        if not issubclass(exc_type, (KeyboardInterrupt, SystemExit)):
-            try:
-                error_tracker.capture_exception(
-                    exc if exc is not None else exc_type(), component="Process",
-                    effect="An exception nobody caught reached the top of the main thread; the backend is going down",
-                    severity="ERROR",
-                )
-            except Exception:
-                pass
-        sys.__excepthook__(exc_type, exc, tb)
-
-    sys.excepthook = _main_hook
-
-    def _unraisable_hook(unraisable):
-        try:
-            if unraisable.exc_value is not None and not _is_shutting_down:
-                error_tracker.capture_exception(
-                    unraisable.exc_value, component="Process",
-                    effect=f"Exception where Python could not raise it ({unraisable.err_msg or 'in a destructor or callback'}: "
-                           f"{str(unraisable.object)[:120]}); it was ignored",
-                    severity="WARNING",
-                )
-        except Exception:
-            pass
-        sys.__unraisablehook__(unraisable)
-
-    sys.unraisablehook = _unraisable_hook
-
-    def _thread_hook(args):
-        if args.exc_type is SystemExit:
-            return
-        try:
-            error_tracker.capture_exception(
-                args.exc_value or args.exc_type(),
-                component="Thread",
-                effect=f"Background thread '{getattr(args.thread, 'name', '?')}' died on an uncaught exception",
-                severity="ERROR",
-            )
-        except Exception:
-            pass
-        threading.__excepthook__(args)
-
-    threading.excepthook = _thread_hook
-
-    def _loop_hook(loop, context):
-        exc = context.get("exception")
-        msg = context.get("message", "asyncio error")
-        if isinstance(exc, asyncio.CancelledError) or _is_shutting_down:
-            return
-        try:
-            task = context.get("task") or context.get("future")
-            name = task.get_name() if hasattr(task, "get_name") else ""
-            effect = f"Background task {name + ' ' if name else ''}failed with nobody handling it: {msg}"
-            if exc is not None:
-                error_tracker.capture_exception(exc, component="AsyncLoop", effect=effect, severity="ERROR")
-            else:
-                error_tracker.capture_error(message=msg, component="AsyncLoop", effect=effect, severity="WARNING")
-        except Exception:
-            pass
-        loop.default_exception_handler(context)
-
-    asyncio.get_running_loop().set_exception_handler(_loop_hook)
+shutdown_state = ShutdownState()     # the one shutdown flag (read by the crash hooks and the MJPEG loop)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _is_shutting_down
-    _is_shutting_down = False
-    # ── Startup ─────────────────────────────────────────────────
-    t_start = time.monotonic()
-    _install_crash_logging()
-    # Heat-and-power flight recorder: first thing, so even a start that dies early leaves readings.
-    blackbox.start()
-    # Audit prior crash / unexpected power outage state
-    watchdog_emailer.check_and_alert_prior_crash()
-    camera_manager.sync()
-    await vlm_pool.start()
-    await scheduler.start()
-    scene_trigger.start()
-    watchdog.start()
-    reporting_service.start()
-    diagnostics.start()          # machine status mails (boot report, AnyDesk, heat and supply)
-    mediamtx_service.start(camera_manager.get_config())
-    _bg_tasks.append(asyncio.create_task(prompt_manager.watch_loop()))
-    _bg_tasks.append(asyncio.create_task(_config_sync_loop()))
-    _bg_tasks.append(asyncio.create_task(metrics_loop(ws_manager.broadcast)))
-    await network_service.start_watchdog(interval_sec=10.0)
-    
-    port = config_manager.get().dashboard_port
-    print(f"\n[RapidAlert] ✅ Dashboard → http://localhost:{port}\n")
+    # The start and stop lists are in backend/app/lifecycle.py, written out in order.
+    t_start = await lifecycle.start_all(services, shutdown_state, _bg_tasks, _config_sync_loop)
     yield
-    # ── Shutdown ────────────────────────────────────────────────
-    _is_shutting_down = True
-    watchdog_emailer.mark_clean_shutdown(reason="Application Shutdown Triggered (Ctrl+C / SIGINT / SIGTERM)")
-    await ws_manager.close_all()
-    uptime = time.monotonic() - t_start
-    summary = watchdog.get_summary()
-    watchdog.stop()
-    reporting_service.stop()
-    mediamtx_service.stop()
-    network_service.stop_watchdog()
-    for task in _bg_tasks:
-        task.cancel()
-    scene_trigger.stop()
-    await scheduler.stop()
-    await vlm_pool.stop()
-    camera_manager.stop_all()
+    uptime, summary = await lifecycle.stop_all(services, shutdown_state, _bg_tasks, t_start)
 
     log_system_event(
         event_type="Shutdown",
@@ -1072,7 +845,7 @@ async def api_camera_stream(request: Request, name: str, width: int = 640, quali
         _register_stream_start(name)
         last_seq = -1
         try:
-            while not _is_shutting_down:
+            while not shutdown_state.is_shutting_down:
                 if await request.is_disconnected():
                     break
                 frame_data = await asyncio.to_thread(frame_store.get_frame_since, name, last_seq, 0.5, width, quality)
@@ -1084,7 +857,7 @@ async def api_camera_stream(request: Request, name: str, width: int = 640, quali
                         b"Content-Type: image/jpeg\r\n\r\n" + jpeg_bytes + b"\r\n"
                     )
                 else:
-                    if _is_shutting_down or await request.is_disconnected():
+                    if shutdown_state.is_shutting_down or await request.is_disconnected():
                         break
                     await asyncio.sleep(0.02)
         except (asyncio.CancelledError, GeneratorExit):

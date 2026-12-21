@@ -15,7 +15,11 @@ The WebSocket route and the mounts are in the same list, because they share that
 (the mount at `/` answers anything no earlier route took).
 
 `extract_lifecycle` reads the lifespan function of the app: the calls before its `yield`
-(start) and after it (stop), in order, as the names called.
+(start) and after it (stop), in order, as the names called. Since step 10 the lifespan hands the
+two lists to backend/app/lifecycle.py (`lifecycle.start_all(...)` / `lifecycle.stop_all(...)`);
+such a call is replaced by the statements of the production list there (`start_production`,
+`stop_production`), read with the services parameter left out of the names, so the golden reads
+as it did when the lists stood in backend/main.py.
 
 Nothing is imported and nothing is run.
 """
@@ -393,9 +397,9 @@ def _entries(body: Sequence[ast.stmt]) -> Iterator[Dict[str, Any]]:
                     yield _call_entry(call, awaited)
             yield from _entries(stmt.body)
         elif (isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Constant)
-              and all(isinstance(t, ast.Name) for t in stmt.targets)):
+              and all(isinstance(t, (ast.Name, ast.Attribute)) and dotted(t) for t in stmt.targets)):
             for target in stmt.targets:
-                yield {"set": target.id, "to": repr(stmt.value.value)}       # type: ignore[attr-defined]
+                yield {"set": dotted(target), "to": repr(stmt.value.value)}
         else:
             for call, awaited in _outer_calls(stmt):
                 yield _call_entry(call, awaited)
@@ -424,6 +428,69 @@ def _start_stop(func: FunctionNode) -> Dict[str, List[Dict[str, Any]]]:
     return {"start": list(_entries(before)), "stop": list(_entries(after))}
 
 
+# ── the lists in backend/app/lifecycle.py (step 10) ───────────────
+
+LIFECYCLE_PROFILE = "production"                  # the profile the golden describes
+LIFECYCLE_DELEGATES = {"start_all": "start", "stop_all": "stop"}     # call in the lifespan -> list
+# Names that changed when step 10 moved the lists out of backend/main.py; the golden keeps the old ones.
+LIFECYCLE_MOVED_NAMES = {
+    "shutdown.is_shutting_down": "_is_shutting_down",       # the module flag became lifecycle.ShutdownState
+    "install_crash_logging": "_install_crash_logging",      # now backend/app/crash_logging.py
+    "config_sync_loop": "_config_sync_loop",                # backend/main.py hands it over
+    "bg_tasks": "_bg_tasks",                                # backend/main.py's list, handed over
+}
+
+
+def _delegate(resolver: "_Resolver", module: "_Module", stmt: ast.stmt) -> Optional[FunctionNode]:
+    """The list function of backend/app/lifecycle.py that `stmt` hands over to, or None."""
+    calls = list(_outer_calls(stmt))
+    if len(calls) != 1 or last_segment(calls[0][0].func) not in LIFECYCLE_DELEGATES:
+        return None
+    found = resolver.expression(module, calls[0][0].func)
+    if found is None:
+        return None
+    home, _dispatcher = found
+    name = f"{LIFECYCLE_DELEGATES[last_segment(calls[0][0].func)]}_{LIFECYCLE_PROFILE}"
+    target = home.defs.get(name)
+    if not isinstance(target, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        raise ContractError(f"{rel(home.root, home.path)} has no function {name}")
+    return target
+
+
+def _renamed(entry: Dict[str, Any], services: str) -> Dict[str, Any]:
+    """An entry of a list function, written as it was in backend/main.py."""
+    def name(text: str) -> str:
+        text = text[len(services) + 1:] if text.startswith(services + ".") else text
+        return LIFECYCLE_MOVED_NAMES.get(text, text)
+    out: Dict[str, Any] = {}
+    for key, value in entry.items():
+        if key in ("call", "kept_in", "for_each", "set"):
+            out[key] = name(value)
+        elif key == "calls_in_arguments":
+            out[key] = [name(v) for v in value]
+        else:
+            out[key] = value
+    return out
+
+
+def _expanded(resolver: "_Resolver", module: "_Module", body: Sequence[ast.stmt]) -> Iterator[Dict[str, Any]]:
+    for stmt in body:
+        target = _delegate(resolver, module, stmt)
+        if target is None:
+            yield from _entries([stmt])
+            continue
+        params = target.args.posonlyargs + target.args.args
+        if not params:
+            raise ContractError(f"{target.name} takes no services parameter")
+        for entry in _entries(target.body):
+            yield _renamed(entry, params[0].arg)
+
+
+def _app_start_stop(resolver: "_Resolver", module: "_Module", func: FunctionNode) -> Dict[str, List[Dict[str, Any]]]:
+    before, after = _split_at_yield(func)
+    return {"start": list(_expanded(resolver, module, before)), "stop": list(_expanded(resolver, module, after))}
+
+
 def extract_lifecycle(root: Path = REPO_ROOT, entry: str = ENTRY_MODULE, app_name: str = "app") -> Dict[str, Any]:
     walk, main, app_call = _walk_app(root, entry, app_name)
     lifespan = keyword(app_call, "lifespan")
@@ -431,7 +498,7 @@ def extract_lifecycle(root: Path = REPO_ROOT, entry: str = ENTRY_MODULE, app_nam
     if found is None or not isinstance(found[1], (ast.FunctionDef, ast.AsyncFunctionDef)):
         raise ContractError("the function given to FastAPI(lifespan=...) was not found")
     return {
-        **_start_stop(found[1]),
+        **_app_start_stop(walk.resolver, found[0], found[1]),
         "included_router_lifespans": [{"router": prefix, **_start_stop(func)} for prefix, func in walk.router_lifespans],
         "nesting": ("The framework runs the lifespan of an included router inside the app's: its start part "
                     "runs after the app's start list, its stop part runs BEFORE the app's stop list."),

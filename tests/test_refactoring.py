@@ -106,12 +106,10 @@ def test_error_tracker():
     print("✅ Error Tracker verified successfully!")
 
 @pytest.mark.live_app
-def test_fastapi_endpoints():
+def test_fastapi_endpoints(selftest_app):
     print("\n--- 4. Testing FastAPI App & REST Endpoints ---")
-    from fastapi.testclient import TestClient
-    from backend.main import app
-
-    client = TestClient(app)
+    # The application runs in the selftest profile in its own process (tests/conftest.py, fixture selftest_app).
+    client = selftest_app.client()
 
     # Test GET /api/config
     res = client.get("/api/config")
@@ -126,7 +124,8 @@ def test_fastapi_endpoints():
     assert res.status_code == 200
     data = res.json()
     assert "errors" in data
-    assert data["count"] >= 1
+    # The server is its own process now: the error recorded by test_error_tracker above is not in it.
+    assert data["count"] == len(data["errors"]) and data["count"] >= 0
     print(f"✅ GET /api/errors OK (returned {data['count']} errors)")
 
     # Test GET /api/errors/summary
@@ -137,7 +136,7 @@ def test_fastapi_endpoints():
     print(f"✅ GET /api/errors/summary OK (total: {data['total_errors']})")
 
     # Test DELETE /api/errors with admin auth
-    login_res = client.post("/api/auth/login", json={"username": "admin", "password": env_file.get("ADMIN_INITIAL_PASSWORD")})
+    login_res = client.post("/api/auth/login", json={"username": "admin", "password": selftest_app.password})
     token = login_res.json().get("token")
     headers = {"Authorization": f"Bearer {token}"} if token else {}
 

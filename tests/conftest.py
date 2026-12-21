@@ -5,9 +5,10 @@ This machine is a live production system. These settings make sure a test run ca
 * RAPIDALERT_TESTING=1 and a temporary RAPIDALERT_HOME are set before any backend module is imported
   (error records go to a temporary folder; the path resolver of the restructure uses RAPIDALERT_HOME).
 * The run is refused in the checkout the installed rapidalert service runs from.
-* Tests that import backend.main are not collected: importing it builds every service and opens all
-  camera streams a second time. They come back once the selftest profile gives them their own instance.
-  Set RAPIDALERT_LIVE_APP_TESTS=1 only where no live system runs.
+* No test imports backend.main: importing it builds every service and opens all camera streams a second
+  time. The tests that need the whole application (marked live_app) use the fixture selftest_app: a
+  `python3 -m backend.cli selftest --serve` child process (temporary home, synthetic camera, local fake
+  model server, its own tripwire) that they reach over HTTP on 127.0.0.1 (tests/selftest_server.py).
 * A socket tripwire fails any test that connects to the dashboard, the model servers, the camera ports or
   any address that is not the machine's own loopback.
 """
@@ -23,7 +24,6 @@ from pathlib import Path
 import pytest
 
 _CHECKOUT = Path(__file__).resolve().parent.parent
-_LIVE_APP = os.environ.get("RAPIDALERT_LIVE_APP_TESTS") == "1"
 
 os.environ["RAPIDALERT_TESTING"] = "1"
 os.environ.setdefault("RAPIDALERT_HOME", tempfile.mkdtemp(prefix="rapidalert-test-home-"))
@@ -41,9 +41,6 @@ def _service_checkout() -> str:
 if _service_checkout() == str(_CHECKOUT):
     raise pytest.UsageError(f"Refused: {_CHECKOUT} is the checkout the rapidalert service runs from. "
                             "Run the tests in a separate work tree.")
-
-# Files that import backend.main at module level.
-collect_ignore = [] if _LIVE_APP else ["test_auth_security.py"]
 
 # Ports of the live system: dashboard, model servers, cameras, stream gateway.
 _FORBIDDEN_PORTS = {7000, 8000, 8001, 554, 8554}
@@ -79,13 +76,16 @@ socket.socket.connect_ex = _guarded_connect_ex    # type: ignore[method-assign]
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    config.addinivalue_line("markers", "live_app: imports backend.main; skipped unless RAPIDALERT_LIVE_APP_TESTS=1")
+    config.addinivalue_line("markers", "live_app: needs the whole application; runs against the selftest_app fixture")
 
 
-def pytest_collection_modifyitems(config: pytest.Config, items: list) -> None:
-    if _LIVE_APP:
-        return
-    skip = pytest.mark.skip(reason="imports backend.main (opens the cameras); see tests/conftest.py")
-    for item in items:
-        if "live_app" in item.keywords:
-            item.add_marker(skip)
+@pytest.fixture(scope="session")
+def selftest_app(tmp_path_factory):
+    """The application in the selftest profile, in its own process, on a free loopback port."""
+    from tests.selftest_server import SelftestServer
+    server = SelftestServer(tmp_path_factory.mktemp("selftest-server") / "output.txt").start()
+    try:
+        yield server
+    finally:
+        code = server.stop()
+        assert code == 0, f"the selftest server ended with {code} (tripwire or stop problem):\n{server.output()[-4000:]}"

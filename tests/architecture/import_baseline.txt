@@ -12,28 +12,9 @@ backend/main.py -> backend.scanner  # main may import only: app, main
 backend/main.py -> backend.scanner.api  # main may import only: app, main
 backend/main.py -> backend.schemas.requests  # main may import only: app, main
 backend/main.py -> backend.schemas.responses  # main may import only: app, main
-backend/main.py -> backend.services.alert_engine  # main may import only: app, main
-backend/main.py -> backend.services.auth_service  # main may import only: app, main
 backend/main.py -> backend.services.blackbox  # main may import only: app, main
-backend/main.py -> backend.services.camera_manager  # main may import only: app, main
 backend/main.py -> backend.services.clip_service  # main may import only: app, main
-backend/main.py -> backend.services.container_manager  # main may import only: app, main
-backend/main.py -> backend.services.diagnostics  # main may import only: app, main
-backend/main.py -> backend.services.frame_store  # main may import only: app, main
 backend/main.py -> backend.services.mediamtx_service  # main may import only: app, main
-backend/main.py -> backend.services.metrics_monitor  # main may import only: app, main
-backend/main.py -> backend.services.network_service  # main may import only: app, main
-backend/main.py -> backend.services.prompt_manager  # main may import only: app, main
-backend/main.py -> backend.services.reporting_service  # main may import only: app, main
-backend/main.py -> backend.services.result_store  # main may import only: app, main
-backend/main.py -> backend.services.scene_trigger  # main may import only: app, main
-backend/main.py -> backend.services.scheduler  # main may import only: app, main
-backend/main.py -> backend.services.storage  # main may import only: app, main
-backend/main.py -> backend.services.vlm_client  # main may import only: app, main
-backend/main.py -> backend.services.watchdog  # main may import only: app, main
-backend/main.py -> backend.services.watchdog_emailer  # main may import only: app, main
-backend/main.py -> backend.services.whatsapp_notifier  # main may import only: app, main
-backend/main.py -> backend.services.ws_manager  # main may import only: app, main
 backend/main.py -> fastapi  # fastapi only in */router.py, backend/api and backend/app
 backend/main.py -> starlette  # fastapi only in */router.py, backend/api and backend/app
 backend/services/alert_engine.py -> backend.services.clip_recorder  # pipeline may import only: contracts, core, pipeline

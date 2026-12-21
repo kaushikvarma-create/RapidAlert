@@ -1,11 +1,10 @@
 import tempfile
 from pathlib import Path
 import pytest
-from fastapi.testclient import TestClient
 
-from backend.core import env as env_file
 from backend.services.auth_service import AuthService
-from backend.main import app, auth_service
+# The API test runs against the selftest profile in its own process (fixture selftest_app, tests/conftest.py):
+# backend.main is not imported here.
 
 FIRST = "first-pass-for-tests"          # stands in for ADMIN_INITIAL_PASSWORD of .env
 
@@ -61,8 +60,9 @@ def test_auth_session_revocation(temp_auth_service):
     temp_auth_service.revoke_session(token)
     assert temp_auth_service.validate_session(token) is None
 
-def test_api_auth_and_protected_routes():
-    client = TestClient(app)
+@pytest.mark.live_app
+def test_api_auth_and_protected_routes(selftest_app):
+    client = selftest_app.client()
     
     # 1. Status check
     res = client.get("/api/auth/status")
@@ -85,8 +85,8 @@ def test_api_auth_and_protected_routes():
     assert "Invalid" in res.json().get("detail", "")
     
     # 4. Login with valid credentials -> 200 + token
-    res = client.post("/api/auth/login", json={"username": "admin", "password": env_file.get("ADMIN_INITIAL_PASSWORD")})
-    # Note: if password was changed in db previously or is still the first one
+    res = client.post("/api/auth/login", json={"username": "admin", "password": selftest_app.password})
+    assert res.status_code == 200          # the selftest home is new: the first password is the one in use
     if res.status_code == 200:
         token = res.json().get("token")
         assert token is not None

@@ -249,6 +249,16 @@ def ensure_runtime_dirs() -> None:
         folder.mkdir(parents=True, exist_ok=True)
 
 
+def working_dir() -> Path:
+    """The working directory of this process (the selftest checks that it lies inside its home)."""
+    return Path(os.getcwd())
+
+
+def enter(folder) -> None:
+    """Make `folder` the working directory of this process (the selftest moves into its temporary home)."""
+    os.chdir(str(folder))
+
+
 # ── Comparing and resolving ──────────────────────────────────────────
 
 def is_inside(path, folder) -> bool:

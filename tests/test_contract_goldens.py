@@ -544,32 +544,28 @@ def test_bites_mounts_change_places(copy):
     assert mounts == ["/", "/clips"] and found != _routes()
 
 
-def _lifespan(tree: ast.Module) -> ast.AsyncFunctionDef:
-    """The function named in FastAPI(lifespan=...)."""
-    names = [kw.value.id for node in ast.walk(tree) if isinstance(node, ast.Call)
-             and common.last_segment(node.func) == "FastAPI"
-             for kw in node.keywords if kw.arg == "lifespan" and isinstance(kw.value, ast.Name)]
-    return next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and names and n.name == names[0])
+LIFECYCLE = "backend/app/lifecycle.py"     # the lists the lifespan of backend/main.py hands over to (step 10)
+
+
+def _list_body(tree: ast.Module, which: str) -> List[ast.stmt]:
+    """The statements of the production start or stop list."""
+    return next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == f"{which}_production").body
 
 
 def _is_plain_call(stmt: ast.stmt) -> bool:
     return isinstance(stmt, ast.Expr) and isinstance(stmt.value, (ast.Call, ast.Await))
 
 
-def _yield_index(func: ast.AsyncFunctionDef) -> int:
-    return next(i for i, s in enumerate(func.body) if isinstance(s, ast.Expr) and isinstance(s.value, ast.Yield))
-
-
 def test_bites_two_stop_calls_change_places(copy):
     def mutate(tree: ast.Module) -> bool:
-        func = _lifespan(tree)
-        for index in range(_yield_index(func) + 1, len(func.body) - 1):
-            if _is_plain_call(func.body[index]) and _is_plain_call(func.body[index + 1]):
-                func.body[index], func.body[index + 1] = func.body[index + 1], func.body[index]
+        body = _list_body(tree, "stop")
+        for index in range(len(body) - 1):
+            if _is_plain_call(body[index]) and _is_plain_call(body[index + 1]):
+                body[index], body[index + 1] = body[index + 1], body[index]
                 return True
         return False
 
-    _change(copy, mutate, only=copy / ENTRY)
+    _change(copy, mutate, only=copy / LIFECYCLE)
     found, pinned = extract("lifecycle", copy), golden("lifecycle")
     assert found["start"] == pinned["start"]
     assert found["stop"] != pinned["stop"]
@@ -579,14 +575,14 @@ def test_bites_two_stop_calls_change_places(copy):
 
 def test_bites_a_start_call_removed(copy):
     def mutate(tree: ast.Module) -> bool:
-        func = _lifespan(tree)
-        for index in range(_yield_index(func)):
-            if _is_plain_call(func.body[index]):
-                del func.body[index]
+        body = _list_body(tree, "start")
+        for index in range(len(body)):
+            if _is_plain_call(body[index]):
+                del body[index]
                 return True
         return False
 
-    _change(copy, mutate, only=copy / ENTRY)
+    _change(copy, mutate, only=copy / LIFECYCLE)
     found, pinned = extract("lifecycle", copy), golden("lifecycle")
     assert len(found["start"]) == len(pinned["start"]) - 1
     assert found["stop"] == pinned["stop"]
@@ -594,14 +590,13 @@ def test_bites_a_start_call_removed(copy):
 
 def test_bites_await_changed_to_a_plain_call(copy):
     def mutate(tree: ast.Module) -> bool:
-        func = _lifespan(tree)
-        for stmt in func.body[:_yield_index(func)]:
+        for stmt in _list_body(tree, "start"):
             if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Await):
                 stmt.value = stmt.value.value
                 return True
         return False
 
-    _change(copy, mutate, only=copy / ENTRY)
+    _change(copy, mutate, only=copy / LIFECYCLE)
     found, pinned = extract("lifecycle", copy)["start"], golden("lifecycle")["start"]
     differing = [(a, b) for a, b in zip(pinned, found) if a != b]
     assert len(differing) == 1 and (differing[0][0]["how"], differing[0][1]["how"]) == ("await", "call")
@@ -610,8 +605,7 @@ def test_bites_await_changed_to_a_plain_call(copy):
 def test_bites_background_task_no_longer_kept_for_the_stop_list(copy):
     """`_bg_tasks.append(asyncio.create_task(x()))` -> `asyncio.create_task(x())`: the stop list cannot cancel it."""
     def mutate(tree: ast.Module) -> bool:
-        func = _lifespan(tree)
-        for stmt in func.body[:_yield_index(func)]:
+        for stmt in _list_body(tree, "start"):
             call = stmt.value if isinstance(stmt, ast.Expr) else None
             if (isinstance(call, ast.Call) and common.last_segment(call.func) == "append" and call.args
                     and isinstance(call.args[0], ast.Call) and common.last_segment(call.args[0].func) == "create_task"):
@@ -619,7 +613,7 @@ def test_bites_background_task_no_longer_kept_for_the_stop_list(copy):
                 return True
         return False
 
-    _change(copy, mutate, only=copy / ENTRY)
+    _change(copy, mutate, only=copy / LIFECYCLE)
     found, pinned = extract("lifecycle", copy), golden("lifecycle")
     differing = [(a, b) for a, b in zip(pinned["start"], found["start"]) if a != b]
     assert len(differing) == 1 and len(found["start"]) == len(pinned["start"])
