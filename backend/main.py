@@ -1788,8 +1788,11 @@ class FastStaticFiles(StaticFiles):
         if not clean_path or clean_path == ".":
             clean_path = "index.html"
 
-        file_path = Path(self.directory) / clean_path
-        if not file_path.is_file():
+        # Only files inside the frontend folder are served from here. Without the containment
+        # check a request for "/../.env" returned the file: any file the service user can read.
+        base = Path(self.directory).resolve()
+        file_path = (base / clean_path).resolve()
+        if not file_path.is_relative_to(base) or not file_path.is_file():
             return await super().get_response(path, scope)
 
         try:
