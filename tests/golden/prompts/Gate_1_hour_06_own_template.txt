@@ -1,0 +1,10 @@
+SYNTHETIC TEMPLATE OF GATE 1 for Gate 1
+CAMERA BASELINE — orientation only; use it to understand the scene, not as proof of an incident:
+Day view of gate 1.
+
+VISUAL CHECKLIST A — PRIORITY THREATS
+Copy an item into priority_flags when it is visibly happening in the frames; otherwise return []. Do not flag an item that is only possible or that the image is too unclear to show.
+  * Gate forced open
+VISUAL CHECKLIST B — ROUTINE ACTIVITIES
+If an item is visibly present, copy it into routine_flags; otherwise return []. Do not infer intent or risk.
+  * Guard at the gate

@@ -1,0 +1,24 @@
+# Today's reaches into another package's private names: `file | expression | count`.
+# Scanned: backend/ and scripts/*.py. Not scanned: tests/ (see test_private_access.py).
+# test_private_access.py fails on a reach that is not listed and on a listed reach that is gone:
+# this file only shrinks.
+# Rewritten with: python3 -m tests.architecture.test_private_access --regenerate
+# A baseline may be rewritten only in a commit that carries the owner's sign-off.
+backend/main.py | camera_manager._config_mtime | 1
+backend/main.py | prompt_manager._followup | 3
+backend/main.py | reporting_service._conn | 1
+backend/main.py | reporting_service._due_reports | 1
+backend/main.py | scheduler._heartbeat_intervals | 1
+backend/main.py | scheduler._last_analyzed | 1
+backend/main.py | scheduler._schedule_followup | 1
+backend/main.py | scheduler._total_analyzed | 2
+backend/main.py | vlm_pool._shards | 2
+backend/main.py | watchdog._audit_and_heal_containers | 1
+backend/main.py | watchdog_emailer._get_recipients | 1
+backend/services/diagnostics.py | self.emailer._clock_synced | 1
+backend/services/watchdog.py | self.container_mgr._get_sys_config | 1
+backend/services/watchdog.py | self.emailer._get_sys_config | 1
+scripts/send_status_mail.py | emailer._send_critical_alert_sync | 1
+scripts/service_request_setup.py | service_request._upload_to_bucket | 1
+scripts/service_request_test.py | service_request._upload | 1
+scripts/system_health_audit.py | import backend.services.nvidia_ingest._ensure_mig_device_configured | 1

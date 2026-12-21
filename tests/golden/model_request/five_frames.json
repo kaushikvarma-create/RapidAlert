@@ -1,0 +1,78 @@
+{
+  "chat_template_kwargs": {
+    "enable_thinking": false
+  },
+  "max_tokens": 256,
+  "messages": [
+    {
+      "content": "You are an objective CCTV monitoring assistant. Report only what is visible in the frames. Flag a checklist item when it is visibly happening, never on speculation, and never because an image is too unclear to tell. Apply the severity definitions in the instructions exactly and reply with the requested JSON only.",
+      "role": "system"
+    },
+    {
+      "content": [
+        {
+          "text": "CHRONOLOGICAL CCTV FRAME SEQUENCE (5 frames ordered from earliest past baseline at Frame 1 progressing chronologically to the latest current moment at Frame 5):",
+          "type": "text"
+        },
+        {
+          "text": "Frame 1 of 5 [t -12.0s]:",
+          "type": "text"
+        },
+        {
+          "image_url": {
+            "url": "data:image/jpeg;base64,c3ludGhldGljLWZyYW1lLTE="
+          },
+          "type": "image_url"
+        },
+        {
+          "text": "Frame 2 of 5 [t -9.0s]:",
+          "type": "text"
+        },
+        {
+          "image_url": {
+            "url": "data:image/jpeg;base64,c3ludGhldGljLWZyYW1lLTI="
+          },
+          "type": "image_url"
+        },
+        {
+          "text": "Frame 3 of 5 [t -6.0s]:",
+          "type": "text"
+        },
+        {
+          "image_url": {
+            "url": "data:image/jpeg;base64,c3ludGhldGljLWZyYW1lLTM="
+          },
+          "type": "image_url"
+        },
+        {
+          "text": "Frame 4 of 5 [t -3.0s]:",
+          "type": "text"
+        },
+        {
+          "image_url": {
+            "url": "data:image/jpeg;base64,c3ludGhldGljLWZyYW1lLTQ="
+          },
+          "type": "image_url"
+        },
+        {
+          "text": "Frame 5 of 5 [t -0.0s]:",
+          "type": "text"
+        },
+        {
+          "image_url": {
+            "url": "data:image/jpeg;base64,c3ludGhldGljLWZyYW1lLTU="
+          },
+          "type": "image_url"
+        },
+        {
+          "text": "SYNTHETIC PROMPT for CAM_A",
+          "type": "text"
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "model": "synthetic/model-under-test",
+  "repetition_penalty": 1.15,
+  "temperature": 0.15
+}

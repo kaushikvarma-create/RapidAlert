@@ -1,0 +1,18 @@
+{
+  "chat_template_kwargs": {
+    "enable_thinking": false
+  },
+  "max_tokens": 300,
+  "messages": [
+    {
+      "content": "SYNTHETIC SYSTEM MESSAGE.",
+      "role": "system"
+    },
+    {
+      "content": "SYNTHETIC QUESTION: is the checklist consistent?",
+      "role": "user"
+    }
+  ],
+  "model": "synthetic/model-under-test",
+  "temperature": 0.0
+}

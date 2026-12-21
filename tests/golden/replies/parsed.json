@@ -1,0 +1,857 @@
+{
+  "clean_json_extreme": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Open flame next to the store.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "DANGER",
+      "severity": "EXTREME",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "{\"observation\": \"Open flame next to the store.\", \"safety\": \"DANGER\", \"severity\": \"EXTREME\"}"
+  },
+  "clean_json_full": {
+    "parsed": {
+      "activity": "WALKING",
+      "cam": "CAM_A",
+      "evolution": "Stable",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Two people walk along the fence line.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "Routine movement, nothing from checklist A is visible.",
+      "routine_flags": "['PEOPLE WALKING']",
+      "safety": "OK",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "2"
+    },
+    "reply": "{\n  \"observation\": \"Two people walk along the fence line.\",\n  \"activity\": \"walking\",\n  \"workers\": \"2\",\n  \"machinery\": \"None\",\n  \"priority_flags\": [],\n  \"routine_flags\": [\"People walking\"],\n  \"safety\": \"OK\",\n  \"severity\": \"LOW\",\n  \"reasoning\": \"Routine movement, nothing from checklist A is visible.\",\n  \"evolution\": \"Stable\"\n}"
+  },
+  "clean_json_high_with_priority_list": {
+    "parsed": {
+      "activity": "CLIMBING",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "A person climbs over the perimeter fence.",
+      "priority_flags": "['PERSON CLIMBING OVER THE PERIMETER FENCE']",
+      "procedure_checklist": "[]",
+      "reasoning": "Checklist A item is visible.",
+      "routine_flags": "[]",
+      "safety": "DANGER",
+      "severity": "HIGH",
+      "verdict": "SETTLED",
+      "workers": "1"
+    },
+    "reply": "{\"observation\": \"A person climbs over the perimeter fence.\", \"activity\": \"climbing\", \"workers\": \"1\", \"priority_flags\": [\"Person climbing over the perimeter fence\"], \"routine_flags\": [], \"safety\": \"DANGER\", \"severity\": \"HIGH\", \"reasoning\": \"Checklist A item is visible.\"}"
+  },
+  "clean_json_legacy_procedure_checklist": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Forklift moving.",
+      "priority_flags": "[]",
+      "procedure_checklist": "['Helmet worn', 'Path clear']",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "OK",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "{\"observation\": \"Forklift moving.\", \"procedure_checklist\": [\"Helmet worn\", \"Path clear\"], \"safety\": \"OK\", \"severity\": \"LOW\"}"
+  },
+  "clean_json_lower_case_values": {
+    "parsed": {
+      "activity": "VEHICLE MOVEMENT",
+      "cam": "CAM_A",
+      "evolution": "Worse",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "A van reverses towards the gate.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "WARNING",
+      "severity": "MEDIUM",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "{\"observation\": \"A van reverses towards the gate.\", \"activity\": \"vehicle movement\", \"safety\": \"warning\", \"severity\": \"medium\", \"evolution\": \"Worse\"}"
+  },
+  "clean_json_one_line": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Empty yard.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "OK",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "{\"observation\": \"Empty yard.\", \"safety\": \"OK\", \"severity\": \"LOW\"}"
+  },
+  "clean_json_unknown_severity_word": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Smoke.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "CRITICAL",
+      "severity": "CRITICAL",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "{\"observation\": \"Smoke.\", \"safety\": \"CRITICAL\", \"severity\": \"Critical\"}"
+  },
+  "clean_json_verdict_and_keywords": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "gate, closed",
+      "machinery": "None",
+      "observation": "Gate closed.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "OK",
+      "severity": "LOW",
+      "verdict": "MONITORING",
+      "workers": "0"
+    },
+    "reply": "{\"observation\": \"Gate closed.\", \"safety\": \"OK\", \"severity\": \"LOW\", \"verdict\": \"monitoring\", \"keywords\": \"gate, closed\"}"
+  },
+  "cut_at_token_limit_before_severity": {
+    "parsed": {
+      "activity": "MIXED\",",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "A long description of the scene that used up the reply budget before the fields that matter were written, with people, vehicles and weather all described in turn\",",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "DAN",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "{\n  \"observation\": \"A long description of the scene that used up the reply budget before the fields that matter were written, with people, vehicles and weather all described in turn\",\n  \"activity\": \"mixed\",\n  \"safety\": \"DAN"
+  },
+  "cut_at_token_limit_high_without_flags": {
+    "parsed": {
+      "activity": "RUNNING\",",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Thick smoke-like haze drifts across the yard and a person runs towards the store.\",",
+      "priority_flags": "[],",
+      "procedure_checklist": "[]",
+      "reasoning": "The haze thickens from frame to frame and the person",
+      "routine_flags": "[],",
+      "safety": "DANGER\",",
+      "severity": "HIGH\",",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "{\n  \"observation\": \"Thick smoke-like haze drifts across the yard and a person runs towards the store.\",\n  \"activity\": \"running\",\n  \"priority_flags\": [],\n  \"routine_flags\": [],\n  \"safety\": \"DANGER\",\n  \"severity\": \"HIGH\",\n  \"reasoning\": \"The haze thickens from frame to frame and the person"
+  },
+  "cut_at_token_limit_inside_flag_list": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Smoke near the store.\", \"safety\": \"DANGER\", \"severity\": \"HIGH\", \"priority_flags\": [\"Smoke\", \"open fl",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "UNKNOWN",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "{\"observation\": \"Smoke near the store.\", \"safety\": \"DANGER\", \"severity\": \"HIGH\", \"priority_flags\": [\"Smoke\", \"open fl"
+  },
+  "cut_at_token_limit_inside_reasoning": {
+    "parsed": {
+      "activity": "CLIMBING\",",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None\",",
+      "observation": "A person climbs over the perimeter fence while a second person waits below.\",",
+      "priority_flags": "[\"PERSON CLIMBING OVER THE PERIMETER FENCE\"],",
+      "procedure_checklist": "[]",
+      "reasoning": "The first frame shows the person at the base of the fence and the later frames show",
+      "routine_flags": "[],",
+      "safety": "DANGER\",",
+      "severity": "HIGH\",",
+      "verdict": "SETTLED",
+      "workers": "2\","
+    },
+    "reply": "{\n  \"observation\": \"A person climbs over the perimeter fence while a second person waits below.\",\n  \"activity\": \"climbing\",\n  \"workers\": \"2\",\n  \"machinery\": \"None\",\n  \"priority_flags\": [\"Person climbing over the perimeter fence\"],\n  \"routine_flags\": [],\n  \"safety\": \"DANGER\",\n  \"severity\": \"HIGH\",\n  \"reasoning\": \"The first frame shows the person at the base of the fence and the later frames show"
+  },
+  "cut_fenced_reply": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Van at the gate.\",",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "The van",
+      "routine_flags": "[]",
+      "safety": "OK\",",
+      "severity": "LOW\",",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "```json\n{\n  \"observation\": \"Van at the gate.\",\n  \"safety\": \"OK\",\n  \"severity\": \"LOW\",\n  \"reasoning\": \"The van"
+  },
+  "empty": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "UNKNOWN",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": ""
+  },
+  "fenced_json": {
+    "parsed": {
+      "activity": "WALKING",
+      "cam": "CAM_A",
+      "evolution": "Stable",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Two people walk along the fence line.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "Routine movement, nothing from checklist A is visible.",
+      "routine_flags": "['PEOPLE WALKING']",
+      "safety": "OK",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "2"
+    },
+    "reply": "```json\n{\n  \"observation\": \"Two people walk along the fence line.\",\n  \"activity\": \"walking\",\n  \"workers\": \"2\",\n  \"machinery\": \"None\",\n  \"priority_flags\": [],\n  \"routine_flags\": [\"People walking\"],\n  \"safety\": \"OK\",\n  \"severity\": \"LOW\",\n  \"reasoning\": \"Routine movement, nothing from checklist A is visible.\",\n  \"evolution\": \"Stable\"\n}\n```"
+  },
+  "fenced_no_language": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Empty yard.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "OK",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "```\n{\"observation\": \"Empty yard.\", \"safety\": \"OK\", \"severity\": \"LOW\"}\n```"
+  },
+  "flags_as_comma_string": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Smoke rises behind the shed.",
+      "priority_flags": "SMOKE, OPEN FLAME",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "",
+      "safety": "DANGER",
+      "severity": "HIGH",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "{\"observation\": \"Smoke rises behind the shed.\", \"priority_flags\": \"Smoke, open flame\", \"routine_flags\": \"\", \"safety\": \"DANGER\", \"severity\": \"HIGH\"}"
+  },
+  "flags_as_list_two_items": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Smoke rises behind the shed.",
+      "priority_flags": "['SMOKE', 'OPEN FLAME']",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "DANGER",
+      "severity": "HIGH",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "{\"observation\": \"Smoke rises behind the shed.\", \"priority_flags\": [\"Smoke\", \"open flame\"], \"routine_flags\": [], \"safety\": \"DANGER\", \"severity\": \"HIGH\"}"
+  },
+  "flags_as_string_holding_a_list": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Van at the gate.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "['DELIVERY VAN PARKED AT THE GATE']",
+      "safety": "OK",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "{\"observation\": \"Van at the gate.\", \"priority_flags\": \"[]\", \"routine_flags\": \"['Delivery van parked at the gate']\", \"safety\": \"OK\", \"severity\": \"LOW\"}"
+  },
+  "flags_null": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Nothing.",
+      "priority_flags": "NONE",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "NONE",
+      "safety": "OK",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "{\"observation\": \"Nothing.\", \"priority_flags\": null, \"routine_flags\": null, \"safety\": \"OK\", \"severity\": \"LOW\"}"
+  },
+  "json_array_around_the_object": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Wrapped in a list.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "DANGER",
+      "severity": "HIGH",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "[{\"observation\": \"Wrapped in a list.\", \"safety\": \"DANGER\", \"severity\": \"HIGH\"}]"
+  },
+  "json_string_only": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "\"just a string\"",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "UNKNOWN",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "\"just a string\""
+  },
+  "key_naming_two_fields": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "One key names two fields.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "HIGH",
+      "severity": "HIGH",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "{\"observation\": \"One key names two fields.\", \"safety_severity\": \"High\"}"
+  },
+  "key_value_lines": {
+    "parsed": {
+      "activity": "CARRYING",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "ladder, yard",
+      "machinery": "None",
+      "observation": "Two people carry a ladder across the yard.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "The ladder is carried close to the fence.",
+      "routine_flags": "[]",
+      "safety": "WARNING",
+      "severity": "MEDIUM",
+      "verdict": "ALERT",
+      "workers": "2"
+    },
+    "reply": "Observation: Two people carry a ladder across the yard.\nActivity: carrying\nWorkers: 2\nSafety: Warning\nSeverity: Medium\nVerdict: Alert\nKeywords: ladder, yard\nReasoning: The ladder is carried close to the fence."
+  },
+  "keys_with_other_spelling": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Upper-case key.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "WARNING",
+      "severity": "MEDIUM",
+      "verdict": "SETTLED",
+      "workers": "4"
+    },
+    "reply": "{\"Observation\": \"Upper-case key.\", \"Safety_Status\": \"Warning\", \"severity_level\": \"Medium\", \"Workers Count\": 4, \"confidence\": 0.9}"
+  },
+  "missing_comma_after_a_number_only": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Two people at the gate.",
+      "priority_flags": "['SMOKE']",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "DANGER",
+      "severity": "HIGH",
+      "verdict": "SETTLED",
+      "workers": "2"
+    },
+    "reply": "{\n  \"observation\": \"Two people at the gate.\",\n  \"workers\": 2\n  \"priority_flags\": [\"Smoke\"],\n  \"safety\": \"DANGER\",\n  \"severity\": \"HIGH\"\n}"
+  },
+  "missing_commas_between_lines": {
+    "parsed": {
+      "activity": "PARKING",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "A truck is parked at the gate.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "OK",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "{\n  \"observation\": \"A truck is parked at the gate.\"\n  \"activity\": \"parking\"\n  \"workers\": 0\n  \"safety\": \"OK\"\n  \"severity\": \"LOW\"\n}"
+  },
+  "nested_object_values": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "{'summary': 'Two people', 'detail': 'near the gate'}",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "OK",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "{'count': 2}"
+    },
+    "reply": "{\"observation\": {\"summary\": \"Two people\", \"detail\": \"near the gate\"}, \"workers\": {\"count\": 2}, \"safety\": \"OK\", \"severity\": \"LOW\"}"
+  },
+  "numbers_booleans_and_null_values": {
+    "parsed": {
+      "activity": "TRUE",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Three people at the gate.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "NONE",
+      "severity": "NONE",
+      "verdict": "SETTLED",
+      "workers": "3"
+    },
+    "reply": "{\"observation\": \"Three people at the gate.\", \"workers\": 3, \"machinery\": null, \"activity\": true, \"safety\": null, \"severity\": null}"
+  },
+  "prose_after_json": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Empty yard.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "OK",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "{\"observation\": \"Empty yard.\", \"safety\": \"OK\", \"severity\": \"LOW\"}\nLet me know if you need more detail."
+  },
+  "prose_before_json": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Empty yard.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "OK",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "Here is the analysis you asked for:\n{\"observation\": \"Empty yard.\", \"safety\": \"OK\", \"severity\": \"LOW\"}"
+  },
+  "prose_longer_than_300_characters": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "The yard is quiet and nothing moves. The yard is quiet and nothing moves. The yard is quiet and nothing moves. The yard is quiet and nothing moves. The yard is quiet and nothing moves. The yard is quiet and nothing moves. The yard is quiet and nothing moves. The yard is quiet and nothing moves. The ",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "UNKNOWN",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "The yard is quiet and nothing moves. The yard is quiet and nothing moves. The yard is quiet and nothing moves. The yard is quiet and nothing moves. The yard is quiet and nothing moves. The yard is quiet and nothing moves. The yard is quiet and nothing moves. The yard is quiet and nothing moves. The yard is quiet and nothing moves. The yard is quiet and nothing moves. The yard is quiet and nothing moves. The yard is quiet and nothing moves."
+  },
+  "prose_observation_and_reasoning_without_colon": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "that two people walk along the fence",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "that nothing from the list is visible",
+      "routine_flags": "[]",
+      "safety": "UNKNOWN",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "My observation is that two people walk along the fence\nThe reasoning is that nothing from the list is visible"
+  },
+  "prose_safety_and_verdict_without_colon": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "A person is on the fence, so safety is DANGER and my verdict is alert.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "DANGER",
+      "severity": "LOW",
+      "verdict": "ALERT",
+      "workers": "0"
+    },
+    "reply": "A person is on the fence, so safety is DANGER and my verdict is alert."
+  },
+  "prose_severity_extreme": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "The severity is EXTREME here.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "UNKNOWN",
+      "severity": "EXTREME",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "The severity is EXTREME here."
+  },
+  "prose_then_fenced_json": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Quiet scene.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "OK",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "The frames show a quiet scene.\n\n```json\n{\"observation\": \"Quiet scene.\", \"safety\": \"OK\", \"severity\": \"LOW\"}\n```\nEnd of reply."
+  },
+  "prose_with_braces": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Area {north} is clear and area {south} has one parked van.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "UNKNOWN",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "Area {north} is clear and area {south} has one parked van."
+  },
+  "prose_with_inline_fields": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "The scene is calm overall. Severity is HIGH because a person is on the fence, and safety = DANGER. My verdict: alert.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "ALERT.",
+      "severity": "HIGH",
+      "verdict": "ALERT.",
+      "workers": "0"
+    },
+    "reply": "The scene is calm overall. Severity is HIGH because a person is on the fence, and safety = DANGER. My verdict: alert."
+  },
+  "prose_without_fields": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "The camera shows an empty yard with one parked van. Nothing unusual is happening.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "UNKNOWN",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "The camera shows an empty yard with one parked van. Nothing unusual is happening."
+  },
+  "single_quoted_dict": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Single quotes.', 'safety': 'WARNING', 'severity': 'MEDIUM'}",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "UNKNOWN",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "{'observation': 'Single quotes.', 'safety': 'WARNING', 'severity': 'MEDIUM'}"
+  },
+  "thinking_block_then_json": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "A person stands near the fence.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "WARNING",
+      "severity": "MEDIUM",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "<think>\nThe person is near the fence but not climbing.\n</think>\n{\"observation\": \"A person stands near the fence.\", \"safety\": \"WARNING\", \"severity\": \"MEDIUM\"}"
+  },
+  "trailing_comma": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Empty yard.\",",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "OK\",",
+      "severity": "LOW\",",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "{\n  \"observation\": \"Empty yard.\",\n  \"safety\": \"OK\",\n  \"severity\": \"LOW\",\n}"
+  },
+  "two_json_objects": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Second object.\", \"safety\": \"DANGER\", \"severity\": \"HIGH\"}",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "UNKNOWN",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "{\"observation\": \"First object.\", \"safety\": \"OK\", \"severity\": \"LOW\"}\n{\"observation\": \"Second object.\", \"safety\": \"DANGER\", \"severity\": \"HIGH\"}"
+  },
+  "unicode_observation": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "Tür offen — two people at the “north” gate.",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "OK",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "{\"observation\": \"Tür offen — two people at the “north” gate.\", \"safety\": \"OK\", \"severity\": \"LOW\"}"
+  },
+  "whitespace_only": {
+    "parsed": {
+      "activity": "UNKNOWN",
+      "cam": "CAM_A",
+      "evolution": "None",
+      "keywords": "",
+      "machinery": "None",
+      "observation": "",
+      "priority_flags": "[]",
+      "procedure_checklist": "[]",
+      "reasoning": "",
+      "routine_flags": "[]",
+      "safety": "UNKNOWN",
+      "severity": "LOW",
+      "verdict": "SETTLED",
+      "workers": "0"
+    },
+    "reply": "  \n\t\n "
+  }
+}

@@ -1,0 +1,356 @@
+{
+  "inputs": {
+    "camera": {"name": "CAM_A", "severe_incidents": "Person climbing over the perimeter fence\nSmoke, open flame", "low_incidents": ["Delivery van parked at the gate", "People walking"]},
+    "flag_cases": {
+      "no_flags": {"priority_flags": "[]", "routine_flags": "[]"},
+      "priority_flag_configured": {"priority_flags": "['PERSON CLIMBING OVER THE PERIMETER FENCE']", "routine_flags": "[]"},
+      "routine_flag_configured": {"priority_flags": "[]", "routine_flags": "['PEOPLE WALKING']"},
+      "both_configured": {"priority_flags": "['SMOKE']", "routine_flags": "['PEOPLE WALKING']"},
+      "priority_flag_not_configured": {"priority_flags": "['VEHICLE ON FIRE']", "routine_flags": "[]"},
+      "routine_flag_not_configured": {"priority_flags": "[]", "routine_flags": "['DOG RUNNING']"}
+    },
+    "alert_severity_triggers": ["HIGH", "MEDIUM"],
+    "alert_safety_triggers": ["DANGER", "WARNING"],
+    "reading": "every cell is severity/safety; <None> is a missing value, <empty> is empty text"
+  },
+  "policy": {
+    "no_flags": {
+      "LOW": {"OK": "LOW/OK", "WARNING": "MEDIUM/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/CRITICAL", "danger": "HIGH/DANGER", "<empty>": "LOW/OK", "<None>": "LOW/OK"},
+      "MEDIUM": {"OK": "MEDIUM/WARNING", "WARNING": "MEDIUM/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "MEDIUM/WARNING", "CRITICAL": "MEDIUM/WARNING", "danger": "HIGH/DANGER", "<empty>": "MEDIUM/WARNING", "<None>": "MEDIUM/WARNING"},
+      "HIGH": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "EXTREME": {
+        "OK": "EXTREME/DANGER",
+        "WARNING": "EXTREME/DANGER",
+        "DANGER": "EXTREME/DANGER",
+        "UNKNOWN": "EXTREME/DANGER",
+        "CRITICAL": "EXTREME/DANGER",
+        "danger": "EXTREME/DANGER",
+        "<empty>": "EXTREME/DANGER",
+        "<None>": "EXTREME/DANGER"
+      },
+      "high": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "CRITICAL": {"OK": "LOW/OK", "WARNING": "MEDIUM/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/CRITICAL", "danger": "HIGH/DANGER", "<empty>": "LOW/OK", "<None>": "LOW/OK"},
+      "<empty>": {"OK": "LOW/OK", "WARNING": "MEDIUM/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/CRITICAL", "danger": "HIGH/DANGER", "<empty>": "LOW/OK", "<None>": "LOW/OK"},
+      "<None>": {"OK": "LOW/OK", "WARNING": "MEDIUM/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/CRITICAL", "danger": "HIGH/DANGER", "<empty>": "LOW/OK", "<None>": "LOW/OK"}
+    },
+    "priority_flag_configured": {
+      "LOW": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "MEDIUM": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "HIGH": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "EXTREME": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "high": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "CRITICAL": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "<empty>": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "<None>": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"}
+    },
+    "routine_flag_configured": {
+      "LOW": {"OK": "LOW/OK", "WARNING": "LOW/OK", "DANGER": "LOW/OK", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/OK", "danger": "LOW/OK", "<empty>": "LOW/OK", "<None>": "LOW/OK"},
+      "MEDIUM": {"OK": "LOW/OK", "WARNING": "LOW/OK", "DANGER": "LOW/OK", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/OK", "danger": "LOW/OK", "<empty>": "LOW/OK", "<None>": "LOW/OK"},
+      "HIGH": {"OK": "LOW/OK", "WARNING": "LOW/OK", "DANGER": "LOW/OK", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/OK", "danger": "LOW/OK", "<empty>": "LOW/OK", "<None>": "LOW/OK"},
+      "EXTREME": {"OK": "LOW/OK", "WARNING": "LOW/OK", "DANGER": "LOW/OK", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/OK", "danger": "LOW/OK", "<empty>": "LOW/OK", "<None>": "LOW/OK"},
+      "high": {"OK": "LOW/OK", "WARNING": "LOW/OK", "DANGER": "LOW/OK", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/OK", "danger": "LOW/OK", "<empty>": "LOW/OK", "<None>": "LOW/OK"},
+      "CRITICAL": {"OK": "LOW/OK", "WARNING": "LOW/OK", "DANGER": "LOW/OK", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/OK", "danger": "LOW/OK", "<empty>": "LOW/OK", "<None>": "LOW/OK"},
+      "<empty>": {"OK": "LOW/OK", "WARNING": "LOW/OK", "DANGER": "LOW/OK", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/OK", "danger": "LOW/OK", "<empty>": "LOW/OK", "<None>": "LOW/OK"},
+      "<None>": {"OK": "LOW/OK", "WARNING": "LOW/OK", "DANGER": "LOW/OK", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/OK", "danger": "LOW/OK", "<empty>": "LOW/OK", "<None>": "LOW/OK"}
+    },
+    "both_configured": {
+      "LOW": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "MEDIUM": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "HIGH": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "EXTREME": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "high": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "CRITICAL": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "<empty>": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "<None>": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"}
+    },
+    "priority_flag_not_configured": {
+      "LOW": {"OK": "LOW/OK", "WARNING": "MEDIUM/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/CRITICAL", "danger": "HIGH/DANGER", "<empty>": "LOW/OK", "<None>": "LOW/OK"},
+      "MEDIUM": {"OK": "MEDIUM/WARNING", "WARNING": "MEDIUM/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "MEDIUM/WARNING", "CRITICAL": "MEDIUM/WARNING", "danger": "HIGH/DANGER", "<empty>": "MEDIUM/WARNING", "<None>": "MEDIUM/WARNING"},
+      "HIGH": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "EXTREME": {
+        "OK": "EXTREME/DANGER",
+        "WARNING": "EXTREME/DANGER",
+        "DANGER": "EXTREME/DANGER",
+        "UNKNOWN": "EXTREME/DANGER",
+        "CRITICAL": "EXTREME/DANGER",
+        "danger": "EXTREME/DANGER",
+        "<empty>": "EXTREME/DANGER",
+        "<None>": "EXTREME/DANGER"
+      },
+      "high": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "CRITICAL": {"OK": "LOW/OK", "WARNING": "MEDIUM/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/CRITICAL", "danger": "HIGH/DANGER", "<empty>": "LOW/OK", "<None>": "LOW/OK"},
+      "<empty>": {"OK": "LOW/OK", "WARNING": "MEDIUM/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/CRITICAL", "danger": "HIGH/DANGER", "<empty>": "LOW/OK", "<None>": "LOW/OK"},
+      "<None>": {"OK": "LOW/OK", "WARNING": "MEDIUM/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/CRITICAL", "danger": "HIGH/DANGER", "<empty>": "LOW/OK", "<None>": "LOW/OK"}
+    },
+    "routine_flag_not_configured": {
+      "LOW": {"OK": "LOW/OK", "WARNING": "MEDIUM/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/CRITICAL", "danger": "HIGH/DANGER", "<empty>": "LOW/OK", "<None>": "LOW/OK"},
+      "MEDIUM": {"OK": "MEDIUM/WARNING", "WARNING": "MEDIUM/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "MEDIUM/WARNING", "CRITICAL": "MEDIUM/WARNING", "danger": "HIGH/DANGER", "<empty>": "MEDIUM/WARNING", "<None>": "MEDIUM/WARNING"},
+      "HIGH": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "EXTREME": {
+        "OK": "EXTREME/DANGER",
+        "WARNING": "EXTREME/DANGER",
+        "DANGER": "EXTREME/DANGER",
+        "UNKNOWN": "EXTREME/DANGER",
+        "CRITICAL": "EXTREME/DANGER",
+        "danger": "EXTREME/DANGER",
+        "<empty>": "EXTREME/DANGER",
+        "<None>": "EXTREME/DANGER"
+      },
+      "high": {"OK": "HIGH/DANGER", "WARNING": "HIGH/DANGER", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/DANGER", "CRITICAL": "HIGH/DANGER", "danger": "HIGH/DANGER", "<empty>": "HIGH/DANGER", "<None>": "HIGH/DANGER"},
+      "CRITICAL": {"OK": "LOW/OK", "WARNING": "MEDIUM/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/CRITICAL", "danger": "HIGH/DANGER", "<empty>": "LOW/OK", "<None>": "LOW/OK"},
+      "<empty>": {"OK": "LOW/OK", "WARNING": "MEDIUM/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/CRITICAL", "danger": "HIGH/DANGER", "<empty>": "LOW/OK", "<None>": "LOW/OK"},
+      "<None>": {"OK": "LOW/OK", "WARNING": "MEDIUM/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "LOW/OK", "CRITICAL": "LOW/CRITICAL", "danger": "HIGH/DANGER", "<empty>": "LOW/OK", "<None>": "LOW/OK"}
+    }
+  },
+  "policy_flags_kept": {
+    "no_flags": {"priority_flags": [], "routine_flags": []},
+    "priority_flag_configured": {"priority_flags": ["PERSON CLIMBING OVER THE PERIMETER FENCE"], "routine_flags": []},
+    "routine_flag_configured": {"priority_flags": [], "routine_flags": ["PEOPLE WALKING"]},
+    "both_configured": {"priority_flags": ["SMOKE"], "routine_flags": ["PEOPLE WALKING"]},
+    "priority_flag_not_configured": {"priority_flags": [], "routine_flags": []},
+    "routine_flag_not_configured": {"priority_flags": [], "routine_flags": []}
+  },
+  "flag_matching": [
+    {"case": "exact item", "camera": "CAM_A", "field": "priority_flags", "given": ["Smoke"], "kept": ["Smoke"], "result": "HIGH/DANGER"},
+    {"case": "case and punctuation are ignored", "camera": "CAM_A", "field": "priority_flags", "given": ["SMOKE!"], "kept": ["SMOKE!"], "result": "HIGH/DANGER"},
+    {"case": "articles are ignored", "camera": "CAM_A", "field": "priority_flags", "given": ["An open flame", "the Open Flame"], "kept": ["An open flame", "the Open Flame"], "result": "HIGH/DANGER"},
+    {"case": "people and persons count as person", "camera": "CAM_A", "field": "routine_flags", "given": ["Persons walking"], "kept": ["Persons walking"], "result": "LOW/OK"},
+    {
+      "case": "long flag that contains a configured item",
+      "camera": "CAM_A",
+      "field": "priority_flags",
+      "given": ["Person climbing over the perimeter fence near the gate"],
+      "kept": ["Person climbing over the perimeter fence near the gate"],
+      "result": "HIGH/DANGER"
+    },
+    {"case": "flag of 23 characters that is part of a configured item", "camera": "CAM_A", "field": "priority_flags", "given": ["climbing over the perimeter"], "kept": ["climbing over the perimeter"], "result": "HIGH/DANGER"},
+    {"case": "flag of 19 characters that is part of a configured item", "camera": "CAM_A", "field": "priority_flags", "given": ["climbing over perim"], "kept": ["climbing over perim"], "result": "HIGH/DANGER"},
+    {"case": "flag of 18 characters that is part of a configured item", "camera": "CAM_A", "field": "priority_flags", "given": ["climbing over peri"], "kept": [], "result": "LOW/OK"},
+    {"case": "short flag that is part of a configured item", "camera": "CAM_A", "field": "priority_flags", "given": ["climbing"], "kept": [], "result": "LOW/OK"},
+    {
+      "case": "long flag that says the opposite but contains a short configured item",
+      "camera": "CAM_A",
+      "field": "priority_flags",
+      "given": ["No smoke visible anywhere in the yard"],
+      "kept": ["No smoke visible anywhere in the yard"],
+      "result": "HIGH/DANGER"
+    },
+    {"case": "long flag with a configured item inside another word", "camera": "CAM_A", "field": "priority_flags", "given": ["Smokeless chimney on the roof"], "kept": ["Smokeless chimney on the roof"], "result": "HIGH/DANGER"},
+    {"case": "item the camera does not list, short", "camera": "CAM_A", "field": "priority_flags", "given": ["Vehicle on fire"], "kept": [], "result": "LOW/OK"},
+    {"case": "item the camera does not list, long", "camera": "CAM_A", "field": "priority_flags", "given": ["Unattended bag left on the bench"], "kept": [], "result": "LOW/OK"},
+    {"case": "routine item given as a priority flag", "camera": "CAM_A", "field": "priority_flags", "given": ["People walking"], "kept": [], "result": "LOW/OK"},
+    {"case": "priority item given as a routine flag", "camera": "CAM_A", "field": "routine_flags", "given": ["Smoke"], "kept": [], "result": "LOW/OK"},
+    {
+      "case": "long routine flag that contains a configured item",
+      "camera": "CAM_A",
+      "field": "routine_flags",
+      "given": ["Delivery van parked at the gate with its doors open"],
+      "kept": ["Delivery van parked at the gate with its doors open"],
+      "result": "LOW/OK"
+    },
+    {"case": "one list entry holding two items joined by a comma", "camera": "CAM_A", "field": "priority_flags", "given": ["Smoke, open flame"], "kept": [], "result": "LOW/OK"},
+    {"case": "list with empty and non-text entries", "camera": "CAM_A", "field": "priority_flags", "given": ["", "  ", 1, null, "Smoke"], "kept": ["Smoke"], "result": "HIGH/DANGER"},
+    {"case": "text: two items joined by a comma", "camera": "CAM_A", "field": "priority_flags", "given": "Smoke, open flame", "kept": ["Smoke", "open flame"], "result": "HIGH/DANGER"},
+    {"case": "text: a list as the parser writes it", "camera": "CAM_A", "field": "priority_flags", "given": "['SMOKE', 'OPEN FLAME']", "kept": ["SMOKE", "OPEN FLAME"], "result": "HIGH/DANGER"},
+    {
+      "case": "text: a list followed by a comma (reply cut at the token limit)",
+      "camera": "CAM_A",
+      "field": "priority_flags",
+      "given": "[\"PERSON CLIMBING OVER THE PERIMETER FENCE\"],",
+      "kept": ["[\"PERSON CLIMBING OVER THE PERIMETER FENCE\"]"],
+      "result": "HIGH/DANGER"
+    },
+    {"case": "text: a quoted item", "camera": "CAM_A", "field": "priority_flags", "given": "'Smoke'", "kept": ["'Smoke'"], "result": "HIGH/DANGER"},
+    {"case": "text: an opening bracket only", "camera": "CAM_A", "field": "priority_flags", "given": "['Smoke", "kept": ["['Smoke"], "result": "HIGH/DANGER"},
+    {"case": "text: empty list", "camera": "CAM_A", "field": "priority_flags", "given": "[]", "kept": [], "result": "LOW/OK"},
+    {"case": "text: None", "camera": "CAM_A", "field": "priority_flags", "given": "None", "kept": [], "result": "LOW/OK"},
+    {"case": "text: NONE (the parser's form of null)", "camera": "CAM_A", "field": "priority_flags", "given": "NONE", "kept": [], "result": "LOW/OK"},
+    {"case": "text: list with one empty entry, single quotes", "camera": "CAM_A", "field": "priority_flags", "given": "['']", "kept": [], "result": "LOW/OK"},
+    {"case": "text: list with one empty entry, double quotes", "camera": "CAM_A", "field": "priority_flags", "given": "[\"\"]", "kept": [], "result": "LOW/OK"},
+    {"case": "text: empty", "camera": "CAM_A", "field": "priority_flags", "given": "", "kept": [], "result": "LOW/OK"},
+    {"case": "text: a number", "camera": "CAM_A", "field": "priority_flags", "given": "42", "kept": [], "result": "LOW/OK"},
+    {"case": "no value", "camera": "CAM_A", "field": "priority_flags", "given": null, "kept": [], "result": "LOW/OK"},
+    {"case": "camera without checklists", "camera": "Gate 1", "field": "priority_flags", "given": ["Smoke"], "kept": [], "result": "LOW/OK"},
+    {"case": "camera that is not configured", "camera": "CAM_UNKNOWN", "field": "priority_flags", "given": ["Smoke"], "kept": [], "result": "LOW/OK"}
+  ],
+  "override_alone": {
+    "LOW": {"OK": "LOW/OK", "WARNING": "LOW/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "LOW/UNKNOWN", "CRITICAL": "LOW/CRITICAL", "danger": "HIGH/danger", "<empty>": "LOW/<empty>", "<None>": "raises AttributeError"},
+    "MEDIUM": {"OK": "MEDIUM/OK", "WARNING": "MEDIUM/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "MEDIUM/UNKNOWN", "CRITICAL": "MEDIUM/CRITICAL", "danger": "HIGH/danger", "<empty>": "MEDIUM/<empty>", "<None>": "raises AttributeError"},
+    "HIGH": {"OK": "HIGH/OK", "WARNING": "HIGH/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/UNKNOWN", "CRITICAL": "HIGH/CRITICAL", "danger": "HIGH/danger", "<empty>": "HIGH/<empty>", "<None>": "raises AttributeError"},
+    "EXTREME": {
+      "OK": "EXTREME/OK",
+      "WARNING": "EXTREME/WARNING",
+      "DANGER": "EXTREME/DANGER",
+      "UNKNOWN": "EXTREME/UNKNOWN",
+      "CRITICAL": "EXTREME/CRITICAL",
+      "danger": "EXTREME/danger",
+      "<empty>": "EXTREME/<empty>",
+      "<None>": "raises AttributeError"
+    },
+    "high": {"OK": "high/OK", "WARNING": "high/WARNING", "DANGER": "high/DANGER", "UNKNOWN": "high/UNKNOWN", "CRITICAL": "high/CRITICAL", "danger": "high/danger", "<empty>": "high/<empty>", "<None>": "raises AttributeError"},
+    "CRITICAL": {
+      "OK": "CRITICAL/OK",
+      "WARNING": "CRITICAL/WARNING",
+      "DANGER": "HIGH/DANGER",
+      "UNKNOWN": "CRITICAL/UNKNOWN",
+      "CRITICAL": "CRITICAL/CRITICAL",
+      "danger": "HIGH/danger",
+      "<empty>": "CRITICAL/<empty>",
+      "<None>": "raises AttributeError"
+    },
+    "<empty>": {
+      "OK": "<empty>/OK",
+      "WARNING": "<empty>/WARNING",
+      "DANGER": "HIGH/DANGER",
+      "UNKNOWN": "<empty>/UNKNOWN",
+      "CRITICAL": "<empty>/CRITICAL",
+      "danger": "HIGH/danger",
+      "<empty>": "<empty>/<empty>",
+      "<None>": "raises AttributeError"
+    },
+    "<None>": {
+      "OK": "<None>/OK",
+      "WARNING": "<None>/WARNING",
+      "DANGER": "raises AttributeError",
+      "UNKNOWN": "<None>/UNKNOWN",
+      "CRITICAL": "<None>/CRITICAL",
+      "danger": "raises AttributeError",
+      "<empty>": "<None>/<empty>",
+      "<None>": "raises AttributeError"
+    }
+  },
+  "cells_where_the_override_changes_the_policy_result": [],
+  "alert_engine": {
+    "periodic": {
+      "LOW": {"OK": "no alert", "WARNING": "LOW/WARNING", "DANGER": "LOW/DANGER", "UNKNOWN": "no alert", "CRITICAL": "no alert", "danger": "LOW/DANGER", "<empty>": "no alert", "<None>": "no alert"},
+      "MEDIUM": {"OK": "MEDIUM/OK", "WARNING": "MEDIUM/WARNING", "DANGER": "MEDIUM/DANGER", "UNKNOWN": "MEDIUM/UNKNOWN", "CRITICAL": "MEDIUM/CRITICAL", "danger": "MEDIUM/DANGER", "<empty>": "MEDIUM/UNKNOWN", "<None>": "MEDIUM/UNKNOWN"},
+      "HIGH": {"OK": "HIGH/OK", "WARNING": "HIGH/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/UNKNOWN", "CRITICAL": "HIGH/CRITICAL", "danger": "HIGH/DANGER", "<empty>": "HIGH/UNKNOWN", "<None>": "HIGH/UNKNOWN"},
+      "EXTREME": {"OK": "no alert", "WARNING": "EXTREME/WARNING", "DANGER": "EXTREME/DANGER", "UNKNOWN": "no alert", "CRITICAL": "no alert", "danger": "EXTREME/DANGER", "<empty>": "no alert", "<None>": "no alert"},
+      "high": {"OK": "HIGH/OK", "WARNING": "HIGH/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/UNKNOWN", "CRITICAL": "HIGH/CRITICAL", "danger": "HIGH/DANGER", "<empty>": "HIGH/UNKNOWN", "<None>": "HIGH/UNKNOWN"},
+      "CRITICAL": {"OK": "no alert", "WARNING": "CRITICAL/WARNING", "DANGER": "CRITICAL/DANGER", "UNKNOWN": "no alert", "CRITICAL": "no alert", "danger": "CRITICAL/DANGER", "<empty>": "no alert", "<None>": "no alert"},
+      "<empty>": {"OK": "no alert", "WARNING": "LOW/WARNING", "DANGER": "LOW/DANGER", "UNKNOWN": "no alert", "CRITICAL": "no alert", "danger": "LOW/DANGER", "<empty>": "no alert", "<None>": "no alert"},
+      "<None>": {"OK": "no alert", "WARNING": "LOW/WARNING", "DANGER": "LOW/DANGER", "UNKNOWN": "no alert", "CRITICAL": "no alert", "danger": "LOW/DANGER", "<empty>": "no alert", "<None>": "no alert"}
+    },
+    "trigger": {
+      "LOW": {"OK": "LOW/OK", "WARNING": "MEDIUM/WARNING", "DANGER": "MEDIUM/DANGER", "UNKNOWN": "LOW/OK", "CRITICAL": "MEDIUM/WARNING", "danger": "MEDIUM/DANGER", "<empty>": "LOW/OK", "<None>": "LOW/OK"},
+      "MEDIUM": {"OK": "MEDIUM/WARNING", "WARNING": "MEDIUM/WARNING", "DANGER": "MEDIUM/DANGER", "UNKNOWN": "MEDIUM/WARNING", "CRITICAL": "MEDIUM/WARNING", "danger": "MEDIUM/DANGER", "<empty>": "MEDIUM/WARNING", "<None>": "MEDIUM/WARNING"},
+      "HIGH": {"OK": "HIGH/WARNING", "WARNING": "HIGH/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/WARNING", "CRITICAL": "HIGH/WARNING", "danger": "HIGH/DANGER", "<empty>": "HIGH/WARNING", "<None>": "HIGH/WARNING"},
+      "EXTREME": {"OK": "MEDIUM/WARNING", "WARNING": "MEDIUM/WARNING", "DANGER": "MEDIUM/DANGER", "UNKNOWN": "MEDIUM/WARNING", "CRITICAL": "MEDIUM/WARNING", "danger": "MEDIUM/DANGER", "<empty>": "MEDIUM/WARNING", "<None>": "MEDIUM/WARNING"},
+      "high": {"OK": "HIGH/WARNING", "WARNING": "HIGH/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/WARNING", "CRITICAL": "HIGH/WARNING", "danger": "HIGH/DANGER", "<empty>": "HIGH/WARNING", "<None>": "HIGH/WARNING"},
+      "CRITICAL": {"OK": "MEDIUM/WARNING", "WARNING": "MEDIUM/WARNING", "DANGER": "MEDIUM/DANGER", "UNKNOWN": "MEDIUM/WARNING", "CRITICAL": "MEDIUM/WARNING", "danger": "MEDIUM/DANGER", "<empty>": "MEDIUM/WARNING", "<None>": "MEDIUM/WARNING"},
+      "<empty>": {"OK": "LOW/OK", "WARNING": "MEDIUM/WARNING", "DANGER": "MEDIUM/DANGER", "UNKNOWN": "LOW/OK", "CRITICAL": "MEDIUM/WARNING", "danger": "MEDIUM/DANGER", "<empty>": "LOW/OK", "<None>": "LOW/OK"},
+      "<None>": {"OK": "LOW/OK", "WARNING": "MEDIUM/WARNING", "DANGER": "MEDIUM/DANGER", "UNKNOWN": "LOW/OK", "CRITICAL": "MEDIUM/WARNING", "danger": "MEDIUM/DANGER", "<empty>": "LOW/OK", "<None>": "LOW/OK"}
+    },
+    "followup": {
+      "LOW": {"OK": "LOW/OK", "WARNING": "LOW/WARNING", "DANGER": "LOW/DANGER", "UNKNOWN": "LOW/UNKNOWN", "CRITICAL": "LOW/CRITICAL", "danger": "LOW/DANGER", "<empty>": "LOW/UNKNOWN", "<None>": "LOW/UNKNOWN"},
+      "MEDIUM": {"OK": "MEDIUM/OK", "WARNING": "MEDIUM/WARNING", "DANGER": "MEDIUM/DANGER", "UNKNOWN": "MEDIUM/UNKNOWN", "CRITICAL": "MEDIUM/CRITICAL", "danger": "MEDIUM/DANGER", "<empty>": "MEDIUM/UNKNOWN", "<None>": "MEDIUM/UNKNOWN"},
+      "HIGH": {"OK": "HIGH/OK", "WARNING": "HIGH/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/UNKNOWN", "CRITICAL": "HIGH/CRITICAL", "danger": "HIGH/DANGER", "<empty>": "HIGH/UNKNOWN", "<None>": "HIGH/UNKNOWN"},
+      "EXTREME": {
+        "OK": "EXTREME/OK",
+        "WARNING": "EXTREME/WARNING",
+        "DANGER": "EXTREME/DANGER",
+        "UNKNOWN": "EXTREME/UNKNOWN",
+        "CRITICAL": "EXTREME/CRITICAL",
+        "danger": "EXTREME/DANGER",
+        "<empty>": "EXTREME/UNKNOWN",
+        "<None>": "EXTREME/UNKNOWN"
+      },
+      "high": {"OK": "HIGH/OK", "WARNING": "HIGH/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/UNKNOWN", "CRITICAL": "HIGH/CRITICAL", "danger": "HIGH/DANGER", "<empty>": "HIGH/UNKNOWN", "<None>": "HIGH/UNKNOWN"},
+      "CRITICAL": {
+        "OK": "CRITICAL/OK",
+        "WARNING": "CRITICAL/WARNING",
+        "DANGER": "CRITICAL/DANGER",
+        "UNKNOWN": "CRITICAL/UNKNOWN",
+        "CRITICAL": "CRITICAL/CRITICAL",
+        "danger": "CRITICAL/DANGER",
+        "<empty>": "CRITICAL/UNKNOWN",
+        "<None>": "CRITICAL/UNKNOWN"
+      },
+      "<empty>": {"OK": "LOW/OK", "WARNING": "LOW/WARNING", "DANGER": "LOW/DANGER", "UNKNOWN": "LOW/UNKNOWN", "CRITICAL": "LOW/CRITICAL", "danger": "LOW/DANGER", "<empty>": "LOW/UNKNOWN", "<None>": "LOW/UNKNOWN"},
+      "<None>": {"OK": "LOW/OK", "WARNING": "LOW/WARNING", "DANGER": "LOW/DANGER", "UNKNOWN": "LOW/UNKNOWN", "CRITICAL": "LOW/CRITICAL", "danger": "LOW/DANGER", "<empty>": "LOW/UNKNOWN", "<None>": "LOW/UNKNOWN"}
+    },
+    "followup_not_incident": {
+      "LOW": {"OK": "LOW/OK", "WARNING": "LOW/WARNING", "DANGER": "LOW/DANGER", "UNKNOWN": "LOW/UNKNOWN", "CRITICAL": "LOW/CRITICAL", "danger": "LOW/DANGER", "<empty>": "LOW/UNKNOWN", "<None>": "LOW/UNKNOWN"},
+      "MEDIUM": {"OK": "MEDIUM/OK", "WARNING": "MEDIUM/WARNING", "DANGER": "MEDIUM/DANGER", "UNKNOWN": "MEDIUM/UNKNOWN", "CRITICAL": "MEDIUM/CRITICAL", "danger": "MEDIUM/DANGER", "<empty>": "MEDIUM/UNKNOWN", "<None>": "MEDIUM/UNKNOWN"},
+      "HIGH": {"OK": "HIGH/OK", "WARNING": "HIGH/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/UNKNOWN", "CRITICAL": "HIGH/CRITICAL", "danger": "HIGH/DANGER", "<empty>": "HIGH/UNKNOWN", "<None>": "HIGH/UNKNOWN"},
+      "EXTREME": {
+        "OK": "EXTREME/OK",
+        "WARNING": "EXTREME/WARNING",
+        "DANGER": "EXTREME/DANGER",
+        "UNKNOWN": "EXTREME/UNKNOWN",
+        "CRITICAL": "EXTREME/CRITICAL",
+        "danger": "EXTREME/DANGER",
+        "<empty>": "EXTREME/UNKNOWN",
+        "<None>": "EXTREME/UNKNOWN"
+      },
+      "high": {"OK": "HIGH/OK", "WARNING": "HIGH/WARNING", "DANGER": "HIGH/DANGER", "UNKNOWN": "HIGH/UNKNOWN", "CRITICAL": "HIGH/CRITICAL", "danger": "HIGH/DANGER", "<empty>": "HIGH/UNKNOWN", "<None>": "HIGH/UNKNOWN"},
+      "CRITICAL": {
+        "OK": "CRITICAL/OK",
+        "WARNING": "CRITICAL/WARNING",
+        "DANGER": "CRITICAL/DANGER",
+        "UNKNOWN": "CRITICAL/UNKNOWN",
+        "CRITICAL": "CRITICAL/CRITICAL",
+        "danger": "CRITICAL/DANGER",
+        "<empty>": "CRITICAL/UNKNOWN",
+        "<None>": "CRITICAL/UNKNOWN"
+      },
+      "<empty>": {"OK": "LOW/OK", "WARNING": "LOW/WARNING", "DANGER": "LOW/DANGER", "UNKNOWN": "LOW/UNKNOWN", "CRITICAL": "LOW/CRITICAL", "danger": "LOW/DANGER", "<empty>": "LOW/UNKNOWN", "<None>": "LOW/UNKNOWN"},
+      "<None>": {"OK": "LOW/OK", "WARNING": "LOW/WARNING", "DANGER": "LOW/DANGER", "UNKNOWN": "LOW/UNKNOWN", "CRITICAL": "LOW/CRITICAL", "danger": "LOW/DANGER", "<empty>": "LOW/UNKNOWN", "<None>": "LOW/UNKNOWN"}
+    }
+  },
+  "end_to_end": {
+    "EXTREME/DANGER": {"periodic": "EXTREME/DANGER", "trigger": "MEDIUM/DANGER", "followup": "EXTREME/DANGER", "followup_not_incident": "EXTREME/DANGER"},
+    "HIGH/DANGER": {"periodic": "HIGH/DANGER", "trigger": "HIGH/DANGER", "followup": "HIGH/DANGER", "followup_not_incident": "HIGH/DANGER"},
+    "LOW/CRITICAL": {"periodic": "no alert", "trigger": "MEDIUM/WARNING", "followup": "LOW/CRITICAL", "followup_not_incident": "LOW/CRITICAL"},
+    "LOW/OK": {"periodic": "no alert", "trigger": "LOW/OK", "followup": "LOW/OK", "followup_not_incident": "LOW/OK"},
+    "MEDIUM/WARNING": {"periodic": "MEDIUM/WARNING", "trigger": "MEDIUM/WARNING", "followup": "MEDIUM/WARNING", "followup_not_incident": "MEDIUM/WARNING"}
+  },
+  "disagreements": ["trigger: the scheduler stores EXTREME/DANGER, the alert says MEDIUM/DANGER", "trigger: the scheduler stores LOW/CRITICAL, the alert says MEDIUM/WARNING"],
+  "reply_to_policy": {
+    "clean_json_extreme": {"result": "EXTREME/DANGER", "periodic_alert": "EXTREME/DANGER", "priority_flags": [], "routine_flags": []},
+    "clean_json_full": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": ["PEOPLE WALKING"]},
+    "clean_json_high_with_priority_list": {"result": "HIGH/DANGER", "periodic_alert": "HIGH/DANGER", "priority_flags": ["PERSON CLIMBING OVER THE PERIMETER FENCE"], "routine_flags": []},
+    "clean_json_legacy_procedure_checklist": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "clean_json_lower_case_values": {"result": "MEDIUM/WARNING", "periodic_alert": "MEDIUM/WARNING", "priority_flags": [], "routine_flags": []},
+    "clean_json_one_line": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "clean_json_unknown_severity_word": {"result": "LOW/CRITICAL", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "clean_json_verdict_and_keywords": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "cut_at_token_limit_before_severity": {"result": "LOW/DAN", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "cut_at_token_limit_high_without_flags": {"result": "LOW/DANGER\",", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "cut_at_token_limit_inside_flag_list": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "cut_at_token_limit_inside_reasoning": {"result": "HIGH/DANGER", "periodic_alert": "HIGH/DANGER", "priority_flags": ["[\"PERSON CLIMBING OVER THE PERIMETER FENCE\"]"], "routine_flags": []},
+    "cut_fenced_reply": {"result": "LOW/OK\",", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "empty": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "fenced_json": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": ["PEOPLE WALKING"]},
+    "fenced_no_language": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "flags_as_comma_string": {"result": "HIGH/DANGER", "periodic_alert": "HIGH/DANGER", "priority_flags": ["SMOKE", "OPEN FLAME"], "routine_flags": []},
+    "flags_as_list_two_items": {"result": "HIGH/DANGER", "periodic_alert": "HIGH/DANGER", "priority_flags": ["SMOKE", "OPEN FLAME"], "routine_flags": []},
+    "flags_as_string_holding_a_list": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": ["DELIVERY VAN PARKED AT THE GATE"]},
+    "flags_null": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "json_array_around_the_object": {"result": "HIGH/DANGER", "periodic_alert": "HIGH/DANGER", "priority_flags": [], "routine_flags": []},
+    "json_string_only": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "key_naming_two_fields": {"result": "HIGH/DANGER", "periodic_alert": "HIGH/DANGER", "priority_flags": [], "routine_flags": []},
+    "key_value_lines": {"result": "MEDIUM/WARNING", "periodic_alert": "MEDIUM/WARNING", "priority_flags": [], "routine_flags": []},
+    "keys_with_other_spelling": {"result": "MEDIUM/WARNING", "periodic_alert": "MEDIUM/WARNING", "priority_flags": [], "routine_flags": []},
+    "missing_comma_after_a_number_only": {"result": "HIGH/DANGER", "periodic_alert": "HIGH/DANGER", "priority_flags": ["SMOKE"], "routine_flags": []},
+    "missing_commas_between_lines": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "nested_object_values": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "numbers_booleans_and_null_values": {"result": "LOW/NONE", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "prose_after_json": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "prose_before_json": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "prose_longer_than_300_characters": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "prose_observation_and_reasoning_without_colon": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "prose_safety_and_verdict_without_colon": {"result": "HIGH/DANGER", "periodic_alert": "HIGH/DANGER", "priority_flags": [], "routine_flags": []},
+    "prose_severity_extreme": {"result": "EXTREME/DANGER", "periodic_alert": "EXTREME/DANGER", "priority_flags": [], "routine_flags": []},
+    "prose_then_fenced_json": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "prose_with_braces": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "prose_with_inline_fields": {"result": "HIGH/DANGER", "periodic_alert": "HIGH/DANGER", "priority_flags": [], "routine_flags": []},
+    "prose_without_fields": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "single_quoted_dict": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "thinking_block_then_json": {"result": "MEDIUM/WARNING", "periodic_alert": "MEDIUM/WARNING", "priority_flags": [], "routine_flags": []},
+    "trailing_comma": {"result": "LOW/OK\",", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "two_json_objects": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "unicode_observation": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []},
+    "whitespace_only": {"result": "LOW/OK", "periodic_alert": "no alert", "priority_flags": [], "routine_flags": []}
+  }
+}

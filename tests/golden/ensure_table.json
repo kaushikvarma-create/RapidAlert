@@ -1,0 +1,432 @@
+{
+  "about": "What run.sh decides at start-up for one model container, written down by a person reading run.sh (no test executes run.sh). Every statement quotes the lines it was read from; tests/characterisation/test_launch_decisions.py fails when a quoted line or the code of a pinned block is no longer in run.sh. 'line' is the line number when the file was last refreshed and is not checked; the quoted text is checked. Change only with the owner's sign-off.",
+  "source_file": "run.sh",
+  "applies_when": {
+    "text": "Containers are handled only when auto_start_vllm is true (the default when the key or config/system.json is missing) and run.sh was not given --no-vllm. Otherwise no container is listed, inspected, removed or started.",
+    "source": [
+      {
+        "line": 53,
+        "text": "AUTO_START_VLLM=\"true\""
+      },
+      {
+        "line": 64,
+        "text": "AUTO_START_VLLM=$(python3 -c \"import json; d=json.load(open('config/system.json')); print(str(d.get('auto_start_vllm', True)).lower())\" 2>/dev/null || echo \"true\")"
+      },
+      {
+        "line": 70,
+        "text": "[[ \"$arg\" == \"--no-vllm\" ]] && AUTO_START_VLLM=\"false\""
+      },
+      {
+        "line": 189,
+        "text": "if [[ \"$AUTO_START_VLLM\" == \"true\" ]]; then"
+      },
+      {
+        "line": 282,
+        "text": "warn \"vLLM auto-start disabled via config/flag. Assuming model is running externally.\""
+      }
+    ]
+  },
+  "per_instance": {
+    "text": "Instances 0 .. vllm_instances-1 are handled one after the other. Each decision is taken once; run.sh does not wait for a started container to answer before it goes on to the next instance and to the backend. scripts/start_vllm.sh is called with its output discarded while errexit is on, so a failing start ends run.sh before the backend starts.",
+    "source": [
+      {
+        "line": 7,
+        "text": "set -euo pipefail"
+      },
+      {
+        "line": 208,
+        "text": "for (( i=0; i<VLLM_INSTANCES; i++ )); do"
+      },
+      {
+        "line": 209,
+        "text": "PORT=$(( VLLM_PORT_START + i ))"
+      },
+      {
+        "line": 210,
+        "text": "CNAME=\"rapidalert_vllm_${i}\""
+      },
+      {
+        "line": 211,
+        "text": "C_API_URL=\"http://localhost:${PORT}/v1/models\""
+      },
+      {
+        "line": 212,
+        "text": "NEEDS_START=1"
+      },
+      {
+        "line": 272,
+        "text": "if [[ ${NEEDS_START} -eq 1 ]]; then"
+      },
+      {
+        "line": 275,
+        "text": "\"${SCRIPT_DIR}/scripts/start_vllm.sh\" \"$i\" >/dev/null"
+      },
+      {
+        "line": 280,
+        "text": "log \"vLLM containers initialized. Starting backend & dashboard immediately...\""
+      }
+    ]
+  },
+  "constants": {
+    "boot_grace_seconds": 600,
+    "container_name": "rapidalert_vllm_<i>",
+    "probe_url": "http://localhost:<vllm_port_start + i>/v1/models",
+    "source": [
+      {
+        "line": 93,
+        "text": "VLLM_BOOT_GRACE_SEC=600"
+      },
+      {
+        "line": 209,
+        "text": "PORT=$(( VLLM_PORT_START + i ))"
+      },
+      {
+        "line": 210,
+        "text": "CNAME=\"rapidalert_vllm_${i}\""
+      },
+      {
+        "line": 211,
+        "text": "C_API_URL=\"http://localhost:${PORT}/v1/models\""
+      }
+    ]
+  },
+  "inputs": {
+    "answers": "true when `curl -sf <probe_url>` exits 0",
+    "served_model": "only when it answers. configured: data[0].id of the reply equals the endpoint's model (vllm_endpoints[i].model, or vllm_model when the list is shorter). other: it differs. unreadable: the second request fails or the reply has no data[0].id; the name is then the empty string and is compared like any other name",
+    "container": "only when it does not answer. running: `docker inspect -f '{{.State.Running}}' <name>` prints true. not_running: it prints anything else (an exited, dead or created container). missing: docker inspect fails",
+    "age": "only for a running container that does not answer: now minus State.StartedAt, in seconds. lt_600 when below boot_grace_seconds, ge_600 otherwise. A StartedAt that `date -d` cannot parse counts as start time 0 (ge_600); an empty StartedAt is read by GNU date as today 00:00"
+  },
+  "rows": [
+    {
+      "id": "answers_with_configured_model",
+      "when": {
+        "answers": [
+          true
+        ],
+        "served_model": [
+          "configured"
+        ],
+        "container": "any",
+        "age": "any"
+      },
+      "action": "leave",
+      "run_sh_commands": [],
+      "note": "docker is not asked about this container at all",
+      "source": [
+        {
+          "line": 235,
+          "text": "if curl -sf \"${C_API_URL}\" >/dev/null 2>&1; then"
+        },
+        {
+          "line": 236,
+          "text": "CURRENT_MODEL=$(curl -sf \"${C_API_URL}\" | python3 -c \"import sys,json; d=json.load(sys.stdin); print(d['data'][0]['id'])\" 2>/dev/null || echo \"\")"
+        },
+        {
+          "line": 237,
+          "text": "if [[ \"$CURRENT_MODEL\" == \"$EP_MODEL\" ]]; then"
+        },
+        {
+          "line": 239,
+          "text": "NEEDS_START=0"
+        }
+      ]
+    },
+    {
+      "id": "answers_with_another_model",
+      "when": {
+        "answers": [
+          true
+        ],
+        "served_model": [
+          "other",
+          "unreadable"
+        ],
+        "container": "any",
+        "age": "any"
+      },
+      "action": "remove_and_start",
+      "run_sh_commands": [
+        "docker rm -f <name>",
+        "sleep 2",
+        "scripts/start_vllm.sh <i>"
+      ],
+      "note": "the design proposes 'leave and report' as the future default; today it is removed and recreated, also when the model name could not be read from the reply",
+      "source": [
+        {
+          "line": 235,
+          "text": "if curl -sf \"${C_API_URL}\" >/dev/null 2>&1; then"
+        },
+        {
+          "line": 236,
+          "text": "CURRENT_MODEL=$(curl -sf \"${C_API_URL}\" | python3 -c \"import sys,json; d=json.load(sys.stdin); print(d['data'][0]['id'])\" 2>/dev/null || echo \"\")"
+        },
+        {
+          "line": 237,
+          "text": "if [[ \"$CURRENT_MODEL\" == \"$EP_MODEL\" ]]; then"
+        },
+        {
+          "line": 240,
+          "text": "else"
+        },
+        {
+          "line": 243,
+          "text": "docker rm -f \"${CNAME}\" >/dev/null 2>&1 || true"
+        },
+        {
+          "line": 244,
+          "text": "sleep 2"
+        },
+        {
+          "line": 272,
+          "text": "if [[ ${NEEDS_START} -eq 1 ]]; then"
+        },
+        {
+          "line": 275,
+          "text": "\"${SCRIPT_DIR}/scripts/start_vllm.sh\" \"$i\" >/dev/null"
+        }
+      ]
+    },
+    {
+      "id": "running_and_young",
+      "when": {
+        "answers": [
+          false
+        ],
+        "served_model": "any",
+        "container": [
+          "running"
+        ],
+        "age": [
+          "lt_600"
+        ]
+      },
+      "action": "leave",
+      "run_sh_commands": [],
+      "note": "still loading its model",
+      "source": [
+        {
+          "line": 250,
+          "text": "C_RUNNING=$(docker inspect -f '{{.State.Running}}' \"${CNAME}\" 2>/dev/null || echo \"missing\")"
+        },
+        {
+          "line": 252,
+          "text": "if [[ \"$C_RUNNING\" == \"true\" ]]; then"
+        },
+        {
+          "line": 253,
+          "text": "C_STARTED=$(docker inspect -f '{{.State.StartedAt}}' \"${CNAME}\" 2>/dev/null || echo \"\")"
+        },
+        {
+          "line": 254,
+          "text": "C_AGE=$(( $(date +%s) - $(date -d \"${C_STARTED}\" +%s 2>/dev/null || echo 0) ))"
+        },
+        {
+          "line": 256,
+          "text": "if [[ \"$C_RUNNING\" == \"true\" ]] && (( C_AGE < VLLM_BOOT_GRACE_SEC )); then"
+        },
+        {
+          "line": 258,
+          "text": "NEEDS_START=0"
+        }
+      ]
+    },
+    {
+      "id": "running_old_and_silent",
+      "when": {
+        "answers": [
+          false
+        ],
+        "served_model": "any",
+        "container": [
+          "running"
+        ],
+        "age": [
+          "ge_600"
+        ]
+      },
+      "action": "leave",
+      "run_sh_commands": [],
+      "note": "a warning asks for a restart by hand; a running container is never removed unattended",
+      "source": [
+        {
+          "line": 250,
+          "text": "C_RUNNING=$(docker inspect -f '{{.State.Running}}' \"${CNAME}\" 2>/dev/null || echo \"missing\")"
+        },
+        {
+          "line": 256,
+          "text": "if [[ \"$C_RUNNING\" == \"true\" ]] && (( C_AGE < VLLM_BOOT_GRACE_SEC )); then"
+        },
+        {
+          "line": 259,
+          "text": "elif [[ \"$C_RUNNING\" == \"true\" ]]; then"
+        },
+        {
+          "line": 264,
+          "text": "warn \"Instance ${i} (${CNAME}) is running but has not answered for ${C_AGE}s — left alone; restart it by hand.\""
+        },
+        {
+          "line": 265,
+          "text": "NEEDS_START=0"
+        }
+      ]
+    },
+    {
+      "id": "exited_or_dead",
+      "when": {
+        "answers": [
+          false
+        ],
+        "served_model": "any",
+        "container": [
+          "not_running"
+        ],
+        "age": "any"
+      },
+      "action": "remove_and_start",
+      "run_sh_commands": [
+        "docker rm -f <name>",
+        "scripts/start_vllm.sh <i>"
+      ],
+      "note": "",
+      "source": [
+        {
+          "line": 250,
+          "text": "C_RUNNING=$(docker inspect -f '{{.State.Running}}' \"${CNAME}\" 2>/dev/null || echo \"missing\")"
+        },
+        {
+          "line": 266,
+          "text": "elif [[ \"$C_RUNNING\" != \"missing\" ]]; then"
+        },
+        {
+          "line": 268,
+          "text": "docker rm -f \"${CNAME}\" >/dev/null 2>&1 || true"
+        },
+        {
+          "line": 272,
+          "text": "if [[ ${NEEDS_START} -eq 1 ]]; then"
+        },
+        {
+          "line": 275,
+          "text": "\"${SCRIPT_DIR}/scripts/start_vllm.sh\" \"$i\" >/dev/null"
+        }
+      ]
+    },
+    {
+      "id": "missing",
+      "when": {
+        "answers": [
+          false
+        ],
+        "served_model": "any",
+        "container": [
+          "missing"
+        ],
+        "age": "any"
+      },
+      "action": "start",
+      "run_sh_commands": [
+        "scripts/start_vllm.sh <i>"
+      ],
+      "note": "run.sh removes nothing; the start script still issues its own docker rm -f first",
+      "source": [
+        {
+          "line": 212,
+          "text": "NEEDS_START=1"
+        },
+        {
+          "line": 250,
+          "text": "C_RUNNING=$(docker inspect -f '{{.State.Running}}' \"${CNAME}\" 2>/dev/null || echo \"missing\")"
+        },
+        {
+          "line": 266,
+          "text": "elif [[ \"$C_RUNNING\" != \"missing\" ]]; then"
+        },
+        {
+          "line": 272,
+          "text": "if [[ ${NEEDS_START} -eq 1 ]]; then"
+        },
+        {
+          "line": 275,
+          "text": "\"${SCRIPT_DIR}/scripts/start_vllm.sh\" \"$i\" >/dev/null"
+        }
+      ]
+    }
+  ],
+  "other_rules": [
+    {
+      "id": "index_no_longer_configured",
+      "text": "Before the loop, every container whose name contains rapidalert_vllm_ and whose trailing number is >= vllm_instances is removed with docker rm -f, whatever its state.",
+      "source": [
+        {
+          "line": 193,
+          "text": "all_vllm_containers=$(docker ps -aq --filter \"name=rapidalert_vllm_\")"
+        },
+        {
+          "line": 196,
+          "text": "cname=$(docker inspect --format '{{.Name}}' \"$cid\" | sed 's/^\\///')"
+        },
+        {
+          "line": 197,
+          "text": "idx=$(echo \"$cname\" | grep -o '[0-9]*$')"
+        },
+        {
+          "line": 198,
+          "text": "if [[ -n \"$idx\" ]] && (( idx >= VLLM_INSTANCES )); then"
+        },
+        {
+          "line": 200,
+          "text": "docker rm -f \"$cname\" >/dev/null 2>&1 || true"
+        }
+      ]
+    },
+    {
+      "id": "start_script_removes_first",
+      "text": "scripts/start_vllm.sh runs `docker rm -f <name>` before `docker run`, for every start.",
+      "source": [
+        {
+          "file": "scripts/start_vllm.sh",
+          "line": 31,
+          "text": "CNAME=\"rapidalert_vllm_${i}\""
+        },
+        {
+          "file": "scripts/start_vllm.sh",
+          "line": 62,
+          "text": "docker rm -f \"${CNAME}\" >/dev/null 2>&1 || true"
+        },
+        {
+          "file": "scripts/start_vllm.sh",
+          "line": 71,
+          "text": "docker run -d \\"
+        }
+      ]
+    },
+    {
+      "id": "endpoint_model",
+      "text": "The configured model of instance i is vllm_endpoints[i].model, or vllm_model when the list is shorter, or run.sh's own VLLM_MODEL when the read fails.",
+      "source": [
+        {
+          "line": 215,
+          "text": "EP_MODEL=$(python3 -c \"import json; d=json.load(open('config/system.json')); eps=d.get('vllm_endpoints', []); print(eps[$i]['model'] if $i < len(eps) else d.get('vllm_model'))\" 2>/dev/null || echo \"$VLLM_MODEL\")"
+        }
+      ]
+    }
+  ],
+  "docker_verbs_used_by_run_sh": [
+    "inspect",
+    "ps",
+    "rm"
+  ],
+  "pinned_blocks": [
+    {
+      "name": "container_section",
+      "first_line": "if [[ \"$AUTO_START_VLLM\" == \"true\" ]]; then",
+      "last_line": "warn \"vLLM auto-start disabled via config/flag. Assuming model is running externally.\"",
+      "lines": [
+        189,
+        282
+      ],
+      "code_line_count": 68,
+      "sha256": "215539692f345ae02a5426f07497802baf91a235d8c0978d714aea14c09f5f11"
+    }
+  ]
+}

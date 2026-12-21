@@ -1,0 +1,737 @@
+{
+  "about": "SystemWatchdog: watchdog_incidents.json read by a newly started backend, then one audit. Clock frozen at 1800000000; zone IST-5:30.",
+  "cases": [
+    {
+      "case": "no file, container exited",
+      "docker_says": {
+        "exists": true,
+        "exit_code": 1,
+        "oom_killed": false,
+        "running": false,
+        "status": "exited"
+      },
+      "file_after": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 1,
+          "cause": "synthetic cause",
+          "crash_reason": "Container crashed / exited itself (Status: exited, Exit Code: 1)",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_mail_wall": 1800000000.0,
+          "mails": 1,
+          "opened_wall": 1800000000.0,
+          "restart_can_fix": true
+        }
+      },
+      "file_before": null,
+      "mails": [
+        {
+          "action_taken": "Restart attempt 1 started (Docker accepted it). This is NOT yet a recovery: the model needs about 4 minutes to load, and a mail follows only once it answers.",
+          "cooldown_sec": 0.0,
+          "crash_reason": "Container crashed / exited itself (Status: exited, Exit Code: 1)",
+          "details": {
+            "Container Exit Code": 1,
+            "Host GPU Telemetry": "synthetic gpu",
+            "Host Memory": "synthetic memory",
+            "MIG Hardware Slice": "SLICE-1 (6 SMs)",
+            "Model Configured": "synthetic-model",
+            "OOM Killed Flag": "False"
+          },
+          "diagnosis": {
+            "advice": "synthetic advice",
+            "cause": "synthetic cause",
+            "evidence": "synthetic evidence",
+            "restart_can_fix": true
+          },
+          "mail": "down"
+        }
+      ],
+      "model_answers": false,
+      "read_at_start": {},
+      "restarts_tried": 1
+    },
+    {
+      "case": "no file, container healthy",
+      "docker_says": {
+        "exists": true,
+        "exit_code": 0,
+        "oom_killed": false,
+        "running": true,
+        "status": "running"
+      },
+      "file_after": null,
+      "file_before": null,
+      "mails": [],
+      "model_answers": true,
+      "read_at_start": {},
+      "restarts_tried": 0
+    },
+    {
+      "case": "open incident after 1 attempt, still exited",
+      "docker_says": {
+        "exists": true,
+        "exit_code": 1,
+        "oom_killed": false,
+        "running": false,
+        "status": "exited"
+      },
+      "file_after": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 2,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_mail_wall": 1799999400.0,
+          "mails": 1,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "file_before": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 1,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_mail_wall": 1799999400.0,
+          "mails": 1,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "mails": [],
+      "model_answers": false,
+      "read_at_start": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 1,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_attempt_mono": 0.0,
+          "last_mail_wall": 1799999400.0,
+          "mails": 1,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "restarts_tried": 1
+    },
+    {
+      "case": "open incident after 3 attempts, not yet reported as unrecovered, still exited",
+      "docker_says": {
+        "exists": true,
+        "exit_code": 1,
+        "oom_killed": false,
+        "running": false,
+        "status": "exited"
+      },
+      "file_after": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 4,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": true,
+          "evidence": "synthetic evidence",
+          "last_mail_wall": 1800000000.0,
+          "mails": 2,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "file_before": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 3,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_mail_wall": 1799999400.0,
+          "mails": 1,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "mails": [
+        {
+          "action_taken": "3 restart attempts were made and none brought it back. Automatic retries continue about every 30 minutes.",
+          "cooldown_sec": 0.0,
+          "crash_reason": "synthetic crash reason",
+          "details": {
+            "Down for": "10m 0s",
+            "Down since": "15 Jan 2027 13:20:00 IST",
+            "MIG Hardware Slice": "SLICE-1 (6 SMs)",
+            "Model Configured": "synthetic-model",
+            "Restart attempts so far": 3
+          },
+          "diagnosis": {
+            "advice": "synthetic advice",
+            "cause": "synthetic cause",
+            "evidence": "synthetic evidence"
+          },
+          "mail": "unrecovered"
+        }
+      ],
+      "model_answers": false,
+      "read_at_start": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 3,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_attempt_mono": 0.0,
+          "last_mail_wall": 1799999400.0,
+          "mails": 1,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "restarts_tried": 1
+    },
+    {
+      "case": "reported as unrecovered an hour ago, still exited",
+      "docker_says": {
+        "exists": true,
+        "exit_code": 1,
+        "oom_killed": false,
+        "running": false,
+        "status": "exited"
+      },
+      "file_after": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 5,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": true,
+          "evidence": "synthetic evidence",
+          "last_mail_wall": 1799996400.0,
+          "mails": 2,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "file_before": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 4,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": true,
+          "evidence": "synthetic evidence",
+          "last_mail_wall": 1799996400.0,
+          "mails": 2,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "mails": [],
+      "model_answers": false,
+      "read_at_start": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 4,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": true,
+          "evidence": "synthetic evidence",
+          "last_attempt_mono": 0.0,
+          "last_mail_wall": 1799996400.0,
+          "mails": 2,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "restarts_tried": 1
+    },
+    {
+      "case": "reported as unrecovered more than 6 hours ago, still exited",
+      "docker_says": {
+        "exists": true,
+        "exit_code": 1,
+        "oom_killed": false,
+        "running": false,
+        "status": "exited"
+      },
+      "file_after": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 5,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": true,
+          "evidence": "synthetic evidence",
+          "last_mail_wall": 1800000000.0,
+          "mails": 3,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "file_before": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 4,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": true,
+          "evidence": "synthetic evidence",
+          "last_mail_wall": 1799978399.0,
+          "mails": 2,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "mails": [
+        {
+          "action_taken": "4 restart attempt(s) so far; still not serving.",
+          "cooldown_sec": 0.0,
+          "crash_reason": "synthetic crash reason",
+          "details": {
+            "Down for": "10m 0s",
+            "Down since": "15 Jan 2027 13:20:00 IST",
+            "MIG Hardware Slice": "SLICE-1 (6 SMs)",
+            "Model Configured": "synthetic-model",
+            "Restart attempts so far": 4
+          },
+          "diagnosis": {
+            "advice": "synthetic advice",
+            "cause": "synthetic cause",
+            "evidence": "synthetic evidence"
+          },
+          "mail": "reminder"
+        }
+      ],
+      "model_answers": false,
+      "read_at_start": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 4,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": true,
+          "evidence": "synthetic evidence",
+          "last_attempt_mono": 0.0,
+          "last_mail_wall": 1799978399.0,
+          "mails": 2,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "restarts_tried": 1
+    },
+    {
+      "case": "open incident, container runs but the model does not answer yet",
+      "docker_says": {
+        "exists": true,
+        "exit_code": 0,
+        "oom_killed": false,
+        "running": true,
+        "status": "running"
+      },
+      "file_after": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 1,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_mail_wall": 1799999400.0,
+          "mails": 1,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "file_before": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 1,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_mail_wall": 1799999400.0,
+          "mails": 1,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "mails": [],
+      "model_answers": false,
+      "read_at_start": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 1,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_attempt_mono": 0.0,
+          "last_mail_wall": 1799999400.0,
+          "mails": 1,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "restarts_tried": 0
+    },
+    {
+      "case": "open incident with its last mail more than 6 hours ago, container runs, model does not answer",
+      "docker_says": {
+        "exists": true,
+        "exit_code": 0,
+        "oom_killed": false,
+        "running": true,
+        "status": "running"
+      },
+      "file_after": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 1,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_mail_wall": 1800000000.0,
+          "mails": 2,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "file_before": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 1,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_mail_wall": 1799978399.0,
+          "mails": 1,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "mails": [
+        {
+          "action_taken": "1 restart attempt(s) so far; still not serving.",
+          "cooldown_sec": 0.0,
+          "crash_reason": "synthetic crash reason",
+          "details": {
+            "Down for": "10m 0s",
+            "Down since": "15 Jan 2027 13:20:00 IST",
+            "MIG Hardware Slice": "SLICE-1 (6 SMs)",
+            "Model Configured": "synthetic-model",
+            "Restart attempts so far": 1
+          },
+          "diagnosis": {
+            "advice": "synthetic advice",
+            "cause": "synthetic cause",
+            "evidence": "synthetic evidence"
+          },
+          "mail": "reminder"
+        }
+      ],
+      "model_answers": false,
+      "read_at_start": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 1,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_attempt_mono": 0.0,
+          "last_mail_wall": 1799978399.0,
+          "mails": 1,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "restarts_tried": 0
+    },
+    {
+      "case": "open incident, the model answers again",
+      "docker_says": {
+        "exists": true,
+        "exit_code": 0,
+        "oom_killed": false,
+        "running": true,
+        "status": "running"
+      },
+      "file_after": {},
+      "file_before": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 2,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_mail_wall": 1799999400.0,
+          "mails": 1,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "mails": [
+        {
+          "details": {
+            "Container Name": "synthetic_model_1",
+            "Container Status": "running",
+            "Diagnosed cause of the failure": "synthetic cause",
+            "Endpoint Port": 9901,
+            "Restart attempts made": 2,
+            "Was down for": "10m 0s",
+            "Was down since": "15 Jan 2027 13:20:00 IST"
+          },
+          "event_type": "CONTAINER_CRASH_synthetic_model_1",
+          "force": true,
+          "mail": "serving again",
+          "message": "Model container 'synthetic_model_1' on port 9901 is serving again: the model answers health checks. It was down for 10m 0s. Cause of the failure: synthetic cause",
+          "title": "Container synthetic_model_1 Restored & Healthy on Port 9901"
+        }
+      ],
+      "model_answers": true,
+      "read_at_start": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 2,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_attempt_mono": 0.0,
+          "last_mail_wall": 1799999400.0,
+          "mails": 1,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "restarts_tried": 0
+    },
+    {
+      "case": "open incident, docker does not answer",
+      "docker_says": {
+        "exists": true,
+        "status": "inspect_timeout"
+      },
+      "file_after": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 1,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_mail_wall": 1799999400.0,
+          "mails": 1,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "file_before": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 1,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_mail_wall": 1799999400.0,
+          "mails": 1,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "mails": [],
+      "model_answers": false,
+      "read_at_start": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 1,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_attempt_mono": 0.0,
+          "last_mail_wall": 1799999400.0,
+          "mails": 1,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "restarts_tried": 0
+    },
+    {
+      "case": "record that carries last_attempt_mono",
+      "docker_says": {
+        "exists": true,
+        "exit_code": 0,
+        "oom_killed": false,
+        "running": true,
+        "status": "running"
+      },
+      "file_after": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 1,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_attempt_mono": 123.0,
+          "last_mail_wall": 1799999400.0,
+          "mails": 1,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "file_before": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 1,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_attempt_mono": 123.0,
+          "last_mail_wall": 1799999400.0,
+          "mails": 1,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "mails": [],
+      "model_answers": false,
+      "read_at_start": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 1,
+          "cause": "synthetic cause",
+          "crash_reason": "synthetic crash reason",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_attempt_mono": 0.0,
+          "last_mail_wall": 1799999400.0,
+          "mails": 1,
+          "opened_wall": 1799999400.0,
+          "restart_can_fix": true
+        }
+      },
+      "restarts_tried": 0
+    },
+    {
+      "case": "a file that holds a list",
+      "docker_says": {
+        "exists": true,
+        "exit_code": 1,
+        "oom_killed": false,
+        "running": false,
+        "status": "exited"
+      },
+      "file_after": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 1,
+          "cause": "synthetic cause",
+          "crash_reason": "Container crashed / exited itself (Status: exited, Exit Code: 1)",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_mail_wall": 1800000000.0,
+          "mails": 1,
+          "opened_wall": 1800000000.0,
+          "restart_can_fix": true
+        }
+      },
+      "file_before": [],
+      "mails": [
+        {
+          "action_taken": "Restart attempt 1 started (Docker accepted it). This is NOT yet a recovery: the model needs about 4 minutes to load, and a mail follows only once it answers.",
+          "cooldown_sec": 0.0,
+          "crash_reason": "Container crashed / exited itself (Status: exited, Exit Code: 1)",
+          "details": {
+            "Container Exit Code": 1,
+            "Host GPU Telemetry": "synthetic gpu",
+            "Host Memory": "synthetic memory",
+            "MIG Hardware Slice": "SLICE-1 (6 SMs)",
+            "Model Configured": "synthetic-model",
+            "OOM Killed Flag": "False"
+          },
+          "diagnosis": {
+            "advice": "synthetic advice",
+            "cause": "synthetic cause",
+            "evidence": "synthetic evidence",
+            "restart_can_fix": true
+          },
+          "mail": "down"
+        }
+      ],
+      "model_answers": false,
+      "read_at_start": {},
+      "restarts_tried": 1
+    },
+    {
+      "case": "a file cut off in the middle",
+      "docker_says": {
+        "exists": true,
+        "exit_code": 1,
+        "oom_killed": false,
+        "running": false,
+        "status": "exited"
+      },
+      "file_after": {
+        "synthetic_model_1": {
+          "advice": "synthetic advice",
+          "attempts": 1,
+          "cause": "synthetic cause",
+          "crash_reason": "Container crashed / exited itself (Status: exited, Exit Code: 1)",
+          "escalated": false,
+          "evidence": "synthetic evidence",
+          "last_mail_wall": 1800000000.0,
+          "mails": 1,
+          "opened_wall": 1800000000.0,
+          "restart_can_fix": true
+        }
+      },
+      "file_before": {
+        "not JSON": "{\"synthetic_model_1\": {\"opened_wa"
+      },
+      "mails": [
+        {
+          "action_taken": "Restart attempt 1 started (Docker accepted it). This is NOT yet a recovery: the model needs about 4 minutes to load, and a mail follows only once it answers.",
+          "cooldown_sec": 0.0,
+          "crash_reason": "Container crashed / exited itself (Status: exited, Exit Code: 1)",
+          "details": {
+            "Container Exit Code": 1,
+            "Host GPU Telemetry": "synthetic gpu",
+            "Host Memory": "synthetic memory",
+            "MIG Hardware Slice": "SLICE-1 (6 SMs)",
+            "Model Configured": "synthetic-model",
+            "OOM Killed Flag": "False"
+          },
+          "diagnosis": {
+            "advice": "synthetic advice",
+            "cause": "synthetic cause",
+            "evidence": "synthetic evidence",
+            "restart_can_fix": true
+          },
+          "mail": "down"
+        }
+      ],
+      "model_answers": false,
+      "read_at_start": {},
+      "restarts_tried": 1
+    }
+  ]
+}

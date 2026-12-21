@@ -1,0 +1,42 @@
+{
+  "start": [
+    {"set": "_is_shutting_down", "to": "False"},
+    {"call": "time.monotonic", "how": "call"},
+    {"call": "_install_crash_logging", "how": "call"},
+    {"call": "blackbox.start", "how": "call"},
+    {"call": "watchdog_emailer.check_and_alert_prior_crash", "how": "call"},
+    {"call": "camera_manager.sync", "how": "call"},
+    {"call": "vlm_pool.start", "how": "await"},
+    {"call": "scheduler.start", "how": "await"},
+    {"call": "scene_trigger.start", "how": "call"},
+    {"call": "watchdog.start", "how": "call"},
+    {"call": "reporting_service.start", "how": "call"},
+    {"call": "diagnostics.start", "how": "call"},
+    {"call": "mediamtx_service.start", "how": "call", "calls_in_arguments": ["camera_manager.get_config"]},
+    {"call": "prompt_manager.watch_loop", "how": "task", "kept_in": "_bg_tasks"},
+    {"call": "_config_sync_loop", "how": "task", "kept_in": "_bg_tasks"},
+    {"call": "metrics_loop", "how": "task", "kept_in": "_bg_tasks"},
+    {"call": "network_service.start_watchdog", "how": "await"},
+    {"call": "config_manager.get", "how": "call"},
+    {"call": "print", "how": "call"}
+  ],
+  "stop": [
+    {"set": "_is_shutting_down", "to": "True"},
+    {"call": "watchdog_emailer.mark_clean_shutdown", "how": "call"},
+    {"call": "ws_manager.close_all", "how": "await"},
+    {"call": "time.monotonic", "how": "call"},
+    {"call": "watchdog.get_summary", "how": "call"},
+    {"call": "watchdog.stop", "how": "call"},
+    {"call": "reporting_service.stop", "how": "call"},
+    {"call": "mediamtx_service.stop", "how": "call"},
+    {"call": "network_service.stop_watchdog", "how": "call"},
+    {"call": "task.cancel", "how": "call", "for_each": "_bg_tasks"},
+    {"call": "scene_trigger.stop", "how": "call"},
+    {"call": "scheduler.stop", "how": "await"},
+    {"call": "vlm_pool.stop", "how": "await"},
+    {"call": "camera_manager.stop_all", "how": "call"},
+    {"call": "log_system_event", "how": "call", "calls_in_arguments": ["summary.get", "summary.get", "len", "error_tracker.get_errors"]}
+  ],
+  "included_router_lifespans": [{"router": "/api/scanner", "start": [], "stop": [{"call": "service.shutdown", "how": "call"}]}],
+  "nesting": "The framework runs the lifespan of an included router inside the app's: its start part runs after the app's start list, its stop part runs BEFORE the app's stop list."
+}

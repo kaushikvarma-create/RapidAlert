@@ -1,0 +1,177 @@
+{
+  "about": "Arguments scripts/start_vllm.sh passes to docker for the synthetic settings shown here. <HOME> is the caller's home directory; <CAPS> is /dev/nvidia-caps (a fake directory in the test holding the files listed under capability_files). 'summary' is derived from the last docker call for reading; 'docker_calls' is the pinned data. Written by tests/characterisation/test_start_vllm_argv.py; change only with the owner's sign-off.",
+  "case": "instance_1_beyond_list_global_quantization",
+  "instance": 1,
+  "settings": {
+    "vllm_port_start": 18000,
+    "vllm_instances": 2,
+    "vllm_model": "synthetic-org/global-model",
+    "vllm_max_model_len": 6144,
+    "vllm_max_seqs": 4,
+    "vllm_gpu_utilization": 0.37,
+    "vllm_quantization": "awq",
+    "vllm_endpoints": [
+      {
+        "model": "synthetic-org/model-c"
+      }
+    ]
+  },
+  "capability_files": [
+    "nvidia-cap1",
+    "nvidia-cap12",
+    "nvidia-cap13",
+    "nvidia-cap2",
+    "nvidia-cap21",
+    "nvidia-cap22",
+    "nvidia-cap3"
+  ],
+  "exit_code": 0,
+  "stdout": "stub-container-id\n",
+  "external_commands": [
+    "bash",
+    "dirname",
+    "docker",
+    "mkdir",
+    "python3"
+  ],
+  "created_under_home": [
+    ".cache/",
+    ".cache/rapidalert/",
+    ".cache/rapidalert/vllm/",
+    ".cache/rapidalert/vllm/nv/",
+    ".cache/rapidalert/vllm/triton/",
+    ".cache/rapidalert/vllm/vllm_cache/"
+  ],
+  "docker_calls": [
+    [
+      "rm",
+      "-f",
+      "rapidalert_vllm_1"
+    ],
+    [
+      "run",
+      "-d",
+      "--name",
+      "rapidalert_vllm_1",
+      "--runtime",
+      "nvidia",
+      "--network",
+      "host",
+      "--shm-size=4g",
+      "-e",
+      "NVIDIA_VISIBLE_DEVICES=all",
+      "-e",
+      "CUDA_VISIBLE_DEVICES=0",
+      "-e",
+      "HF_TOKEN=",
+      "-e",
+      "HF_HOME=/data/models/huggingface",
+      "-e",
+      "HF_HUB_OFFLINE=1",
+      "-e",
+      "TRANSFORMERS_OFFLINE=1",
+      "-e",
+      "EP_MODEL=synthetic-org/global-model",
+      "-e",
+      "EP_QUANTIZATION=awq",
+      "--device",
+      "<CAPS>/nvidia-cap2",
+      "--device",
+      "<CAPS>/nvidia-cap21",
+      "--device",
+      "<CAPS>/nvidia-cap22",
+      "-v",
+      "<HOME>/huggingface:/data/models/huggingface",
+      "-v",
+      "<HOME>/.cache/rapidalert/vllm/triton:/root/.triton",
+      "-v",
+      "<HOME>/.cache/rapidalert/vllm/nv:/root/.nv",
+      "-v",
+      "<HOME>/.cache/rapidalert/vllm/vllm_cache:/root/.cache/vllm",
+      "ghcr.io/nvidia-ai-iot/vllm:latest-jetson-thor",
+      "bash",
+      "-c",
+      "         TARGET_MODEL=\"${EP_MODEL}\";         if [[ \"${EP_QUANTIZATION}\" == \"gguf\" ]]; then             TARGET_MODEL=$(python3 -c \"import sys; from huggingface_hub import HfApi, hf_hub_download; r='${EP_MODEL}'; fs=HfApi().list_repo_files(r); g=[f for f in fs if f.endswith('.gguf')]; print(hf_hub_download(r, g[0])) if g else print(r)\" 2>/dev/null || echo \"${EP_MODEL}\");         else             python3 -c \"from huggingface_hub import hf_hub_download; import json; p = hf_hub_download('${EP_MODEL}', 'tokenizer_config.json'); d = json.load(open(p)); d['extra_special_tokens'] = {} if isinstance(d.get('extra_special_tokens'), list) else d.get('extra_special_tokens'); [d.pop('extra_special_tokens') for _ in [1] if d.get('extra_special_tokens') is None]; json.dump(d, open(p, 'w'))\" 2>/dev/null || true;         fi;         vllm serve \"${TARGET_MODEL}\"         --host 0.0.0.0         --port \"18001\"                  --max-model-len \"6144\"         --gpu-memory-utilization \"0.37\"                  --dtype auto         --enforce-eager         --max-num-seqs \"4\"         --limit-mm-per-prompt '{\"image\": 5}'         --mm-processor-cache-gb 0         --trust-remote-code         --quantization \"awq\"         --disable-log-stats         --no-enable-log-requests"
+    ]
+  ],
+  "summary": {
+    "detached": true,
+    "container_name": "rapidalert_vllm_1",
+    "runtime": "nvidia",
+    "network": "host",
+    "shm_size": "4g",
+    "container_env": [
+      "NVIDIA_VISIBLE_DEVICES=all",
+      "CUDA_VISIBLE_DEVICES=0",
+      "HF_TOKEN=",
+      "HF_HOME=/data/models/huggingface",
+      "HF_HUB_OFFLINE=1",
+      "TRANSFORMERS_OFFLINE=1",
+      "EP_MODEL=synthetic-org/global-model",
+      "EP_QUANTIZATION=awq"
+    ],
+    "capability_devices": [
+      "<CAPS>/nvidia-cap2",
+      "<CAPS>/nvidia-cap21",
+      "<CAPS>/nvidia-cap22"
+    ],
+    "mounts": [
+      "<HOME>/huggingface:/data/models/huggingface",
+      "<HOME>/.cache/rapidalert/vllm/triton:/root/.triton",
+      "<HOME>/.cache/rapidalert/vllm/nv:/root/.nv",
+      "<HOME>/.cache/rapidalert/vllm/vllm_cache:/root/.cache/vllm"
+    ],
+    "image": "ghcr.io/nvidia-ai-iot/vllm:latest-jetson-thor",
+    "serve_model_argument": "${TARGET_MODEL}",
+    "serve_flags": [
+      [
+        "--host",
+        "0.0.0.0"
+      ],
+      [
+        "--port",
+        "18001"
+      ],
+      [
+        "--max-model-len",
+        "6144"
+      ],
+      [
+        "--gpu-memory-utilization",
+        "0.37"
+      ],
+      [
+        "--dtype",
+        "auto"
+      ],
+      [
+        "--enforce-eager"
+      ],
+      [
+        "--max-num-seqs",
+        "4"
+      ],
+      [
+        "--limit-mm-per-prompt",
+        "{\"image\": 5}"
+      ],
+      [
+        "--mm-processor-cache-gb",
+        "0"
+      ],
+      [
+        "--trust-remote-code"
+      ],
+      [
+        "--quantization",
+        "awq"
+      ],
+      [
+        "--disable-log-stats"
+      ],
+      [
+        "--no-enable-log-requests"
+      ]
+    ]
+  }
+}

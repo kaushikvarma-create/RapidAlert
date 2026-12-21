@@ -1,0 +1,18 @@
+{
+  "chat_template_kwargs": {
+    "enable_thinking": false
+  },
+  "max_tokens": 512,
+  "messages": [
+    {
+      "content": "You are an AI assistant.",
+      "role": "system"
+    },
+    {
+      "content": "SYNTHETIC QUESTION with defaults",
+      "role": "user"
+    }
+  ],
+  "model": "synthetic/model-under-test",
+  "temperature": 0.2
+}

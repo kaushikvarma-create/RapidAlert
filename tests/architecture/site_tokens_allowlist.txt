@@ -1,0 +1,24 @@
+# Today's site text under backend/, frontend/ and packaging/defaults: `file | pattern | count`.
+# The patterns are the fixed list PATTERNS in test_site_tokens.py. The matched text is never
+# written here: this file is public. Look at the lines the test names.
+# The test fails on an occurrence that is not listed and on a listed occurrence that is gone:
+# this file only shrinks.
+# Rewritten with: python3 -m tests.architecture.test_site_tokens --regenerate
+# A baseline may be rewritten only in a commit that carries the owner's sign-off.
+backend/main.py | IST | 1
+backend/main.py | mail-address | 3
+backend/scanner/__main__.py | private-network-address | 5
+backend/scanner/models.py | private-network-address | 2
+backend/scanner/naming.py | private-network-address | 1
+backend/scanner/netinfo.py | private-network-address | 6
+backend/services/network_service.py | private-network-address | 6
+backend/services/reporting_service.py | IST | 3
+backend/services/reporting_service.py | mail-address | 3
+backend/services/watchdog.py | IST | 4
+backend/services/watchdog_emailer.py | IST | 13
+backend/services/watchdog_emailer.py | mail-address | 7
+frontend/app.js | IST | 5
+frontend/app.js | private-network-address | 4
+frontend/index.html | IST | 2
+frontend/index.html | mail-address | 4
+frontend/index.html | private-network-address | 5

@@ -282,7 +282,7 @@ def _split(targets: Iterable[str]) -> List[str]:
     targets = list(targets or ())
     for target in targets:
         if isinstance(target, str) and _may_hold_login(target):
-            # A pasted address such as rtsp://user:password@10.9.8.20/... is no target. It is refused
+            # A pasted stream address that carries a login (user name, colon, password, "@") is no target. It is refused
             # before any other target is looked at: the page may already have cut the text at blanks
             # and commas (a password may hold them), and the other pieces are then parts of the login
             # that must not be repeated in a message.
