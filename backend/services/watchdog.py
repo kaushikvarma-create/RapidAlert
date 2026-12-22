@@ -22,12 +22,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional, Callable
 
-from backend.core.config import DATABASE_PATH, ROOT_DIR
+from backend.core import paths
+from backend.core.config import DATABASE_PATH
+from backend.core.settings import features
 from backend.core.error_tracker import error_tracker
 from backend.services.container_manager import ContainerManager, container_manager
 from backend.services.watchdog_emailer import WatchdogEmailer
-
-_PROJECT_ROOT = os.path.realpath(str(ROOT_DIR))
 
 
 class SystemWatchdog:
@@ -168,9 +168,14 @@ class SystemWatchdog:
         except OSError:
             own_pgid = -1
 
+        # "features": {"host_process_cleanup": false} in config/system.json turns off the two steps that
+        # act on the host outside this project: the /var/crash purge below and Rule A (apport).
+        host_cleanup = features.host_process_cleanup()
+
         # 1. Clean any runaway crash dumps in /var/crash
         try:
-            for crash_file in glob.glob("/var/crash/_usr_bin_python3*") + glob.glob("/var/crash/*.crash"):
+            crash_files = (glob.glob("/var/crash/_usr_bin_python3*") + glob.glob("/var/crash/*.crash")) if host_cleanup else []
+            for crash_file in crash_files:
                 try:
                     f_size_mb = os.path.getsize(crash_file) / (1024 * 1024)
                     os.unlink(crash_file)
@@ -232,7 +237,7 @@ class SystemWatchdog:
 
                 # Only processes started from this project directory can be "ours".
                 try:
-                    in_project = os.path.realpath(os.readlink(f"{p_dir}/cwd")).startswith(_PROJECT_ROOT)
+                    in_project = paths.is_inside(os.readlink(f"{p_dir}/cwd"), paths.code_root())
                 except OSError:
                     in_project = False
 
@@ -240,7 +245,7 @@ class SystemWatchdog:
                 reason = ""
 
                 # Rule A: Rogue apport crash reporter GUI
-                if comm in ("apport-gtk", "apport") or exe_name == "apport-gtk":
+                if host_cleanup and (comm in ("apport-gtk", "apport") or exe_name == "apport-gtk"):
                     should_kill = True
                     reason = f"Rogue Apport Crash Daemon ({rss_mb:.1f} MB RAM)"
 

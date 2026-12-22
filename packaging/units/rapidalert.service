@@ -1,0 +1,27 @@
+# The packaged unit (restructure design, RUNTIME LAYOUT, UNIT). Not installed by anything yet.
+# User and Group come from a drop-in written by setup or migrate. The ordering after this board's
+# own services is in packaging/thor/rapidalert.service.d/10-thor.conf.
+# ExecStartPre leaves a running model container alone (backend/cli/models.py); ExecStart replaces
+# itself with the uvicorn command line of run.sh (backend/cli/serve.py).
+[Unit]
+Description=RapidAlert AI surveillance backend
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/rapidalert/app
+Environment=PYTHONUNBUFFERED=1 PYTHONNOUSERSITE=1
+RuntimeDirectory=rapidalert
+RuntimeDirectoryMode=0750
+LimitCORE=0
+# "-": a failed check (docker down, an answer it cannot read) is reported but does not keep the
+# backend, the dashboard and the cameras from starting, as with run.sh today.
+ExecStartPre=-/usr/bin/rapidalert models ensure
+ExecStart=/opt/rapidalert/venv/bin/python3 -m backend.cli serve
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

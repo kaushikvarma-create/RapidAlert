@@ -1,0 +1,31 @@
+SYNTHETIC FOLLOW-UP TEMPLATE
+camera: CAM_UNKNOWN
+scene: Synthetic test yard with two gates and one store.
+background: Synthetic test yard with two gates and one store.
+global: Synthetic test yard with two gates and one store.
+--- normal_context ---
+CAMERA BASELINE — (none provided)
+
+VISUAL CHECKLIST A — PRIORITY THREATS
+Copy an item into priority_flags when it is visibly happening in the frames; otherwise return []. Do not flag an item that is only possible or that the image is too unclear to show.
+(none provided)
+
+VISUAL CHECKLIST B — ROUTINE ACTIVITIES
+If an item is visibly present, copy it into routine_flags; otherwise return []. Do not infer intent or risk.
+(none provided)
+--- baseline_context ---
+CAMERA BASELINE — (none provided)
+--- threat_checklist ---
+VISUAL CHECKLIST A — PRIORITY THREATS
+Copy an item into priority_flags when it is visibly happening in the frames; otherwise return []. Do not flag an item that is only possible or that the image is too unclear to show.
+(none provided)
+--- routine_checklist ---
+VISUAL CHECKLIST B — ROUTINE ACTIVITIES
+If an item is visibly present, copy it into routine_flags; otherwise return []. Do not infer intent or risk.
+(none provided)
+--- followup_context ---
+FOLLOW-UP CHECK #1, 10s after the previous check.
+The previous check rated the scene LOW and observed: "Movement near the store."
+These frames cover the time since that check. Decide the severity from what these frames show now, not from the earlier rating. In 'evolution', say how the situation has changed since the previous check: resolved, unchanged, or worse. If the scene is now routine or empty, mark "safety": "OK", "severity": "LOW".
+--- unknown placeholder stays: {not_a_placeholder} ---
+Reply with JSON only.

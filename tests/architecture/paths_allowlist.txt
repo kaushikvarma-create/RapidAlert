@@ -1,0 +1,14 @@
+# Today's path derivations outside backend/core/paths.py: `file | kind | count`.
+# The kinds are explained at the top of test_paths_only_in_resolver.py.
+# The test fails on a finding that is not listed and on a listed finding that is gone:
+# this file only shrinks.
+# Rewritten with: python3 -m tests.architecture.test_paths_only_in_resolver --regenerate
+# A baseline may be rewritten only in a commit that carries the owner's sign-off.
+backend/core/config.py | root-name | 2
+backend/scanner/__main__.py | relative-dir-literal | 1
+backend/services/blackbox.py | absolute-literal | 3
+backend/services/clip_service.py | relative-dir-literal | 1
+backend/services/diagnostics.py | absolute-literal | 5
+backend/services/service_request.py | relative-dir-literal | 2
+backend/services/watchdog.py | absolute-literal | 2
+backend/services/watchdog.py | relative-dir-literal | 1

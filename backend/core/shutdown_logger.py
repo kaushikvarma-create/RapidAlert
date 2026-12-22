@@ -9,10 +9,10 @@ import os
 import sys
 import time
 from datetime import datetime
-from pathlib import Path
 
-ROOT_DIR = Path(__file__).resolve().parent.parent.parent
-LOGS_DIR = ROOT_DIR / "logs"
+from backend.core import paths
+
+LOGS_DIR = paths.log_dir()
 EVENTS_LOG_PATH = LOGS_DIR / "system_events.log"
 
 

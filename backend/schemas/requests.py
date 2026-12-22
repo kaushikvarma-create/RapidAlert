@@ -52,15 +52,6 @@ class PromptBody(BaseModel):
     cam_prompt: Optional[str] = Field(None, description="Per-camera prompt text (empty string removes override)")
 
 
-class ScanBody(BaseModel):
-    """Payload for triggering RTSP / ONVIF network camera scan."""
-    subnet: Optional[str] = Field(None, description="Subnet CIDR (e.g. '192.168.1.0/24') or None for auto-detect")
-    ws_timeout: float = Field(3.0, description="ONVIF WS-Discovery probe timeout in seconds")
-    port_timeout: float = Field(0.4, description="RTSP TCP port 554 connection timeout in seconds")
-    username: Optional[str] = Field(None, description="Optional camera RTSP username for auth probe")
-    password: Optional[str] = Field(None, description="Optional camera RTSP password for auth probe")
-
-
 class TestAlertBody(BaseModel):
     """Payload for initiating a synthetic test incident."""
     cam: Optional[str] = Field(None, description="Camera to trigger test on, or first active camera if omitted")

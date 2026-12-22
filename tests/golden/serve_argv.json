@@ -1,0 +1,350 @@
+{
+  "about": "The backend command line run.sh starts and the environment it sets for it, written down by a person reading run.sh (no test executes run.sh). Every statement quotes the lines it was read from; tests/characterisation/test_launch_decisions.py fails when a quoted line or the code of a pinned block is no longer in run.sh. Identifiers in the cases are invented. 'line' is the line number when the file was last refreshed and is not checked; the quoted text is checked. Change only with the owner's sign-off.",
+  "source_file": "run.sh",
+  "argv": [
+    "python3",
+    "-m",
+    "uvicorn",
+    "backend.main:app",
+    "--host",
+    "0.0.0.0",
+    "--port",
+    "<dashboard_port>",
+    "--loop",
+    "asyncio",
+    "--timeout-graceful-shutdown",
+    "2",
+    "--log-level",
+    "info"
+  ],
+  "argv_source": {
+    "source": [
+      {
+        "line": 329,
+        "text": "UVICORN_CMD=(python3 -m uvicorn backend.main:app --host 0.0.0.0 --port \"${DASHBOARD_PORT}\" --loop asyncio --timeout-graceful-shutdown 2 --log-level info)"
+      }
+    ]
+  },
+  "dashboard_port": {
+    "placeholder": "<dashboard_port>",
+    "settings_key": "dashboard_port",
+    "default": 7000,
+    "text": "dashboard_port of config/system.json; 7000 when the key or the file is missing or unreadable",
+    "source": [
+      {
+        "line": 46,
+        "text": "DASHBOARD_PORT=7000"
+      },
+      {
+        "line": 55,
+        "text": "if command -v python3 &>/dev/null && [[ -f config/system.json ]]; then"
+      },
+      {
+        "line": 56,
+        "text": "DASHBOARD_PORT=$(python3 -c \"import json; d=json.load(open('config/system.json')); print(d.get('dashboard_port', 7000))\" 2>/dev/null || echo 7000)"
+      }
+    ]
+  },
+  "development_mode": {
+    "text": "When run.sh is given --reload or --dev, --reload is appended to the argument list.",
+    "appended": [
+      "--reload"
+    ],
+    "source": [
+      {
+        "line": 68,
+        "text": "DEV_MODE=\"false\""
+      },
+      {
+        "line": 71,
+        "text": "[[ \"$arg\" == \"--reload\" || \"$arg\" == \"--dev\" ]] && DEV_MODE=\"true\""
+      },
+      {
+        "line": 330,
+        "text": "if [[ \"${DEV_MODE}\" == \"true\" ]]; then"
+      },
+      {
+        "line": 332,
+        "text": "UVICORN_CMD+=(--reload)"
+      }
+    ]
+  },
+  "process": {
+    "working_directory": "the directory that holds run.sh",
+    "started_as": "a background child of the shell (not exec); run.sh waits for it, then runs its cleanup",
+    "core_dump_limit": 0,
+    "source": [
+      {
+        "line": 14,
+        "text": "ulimit -c 0"
+      },
+      {
+        "line": 31,
+        "text": "SCRIPT_DIR=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd)\""
+      },
+      {
+        "line": 32,
+        "text": "cd \"$SCRIPT_DIR\""
+      },
+      {
+        "line": 337,
+        "text": "\"${UVICORN_CMD[@]}\" &"
+      },
+      {
+        "line": 338,
+        "text": "UVICORN_PID=$!"
+      },
+      {
+        "line": 340,
+        "text": "wait \"${UVICORN_PID}\" 2>/dev/null || true"
+      },
+      {
+        "line": 341,
+        "text": "cleanup"
+      }
+    ]
+  },
+  "environment": {
+    "PYTHONWARNINGS": {
+      "value": "ignore:resource_tracker:UserWarning",
+      "source": [
+        {
+          "line": 34,
+          "text": "export PYTHONWARNINGS=\"ignore:resource_tracker:UserWarning\""
+        }
+      ]
+    },
+    "CUDA_VISIBLE_DEVICES": {
+      "rule": [
+        "1. wanted = backend_mig_uuid of config/system.json when it is set and not empty, else mig_uuid of vllm_endpoints[0], else the empty string (also empty when the file cannot be read).",
+        "2. When wanted is not empty and the output of `nvidia-smi -L` contains it (grep -q: a pattern match anywhere in the output), CUDA_VISIBLE_DEVICES = wanted.",
+        "3. Otherwise CUDA_VISIBLE_DEVICES = 0. When backend_mig_uuid is set but not listed there is no second try with the endpoint's value.",
+        "4. nvidia-smi missing or failing counts as not listed: its error text is discarded and the script runs with pipefail."
+      ],
+      "source": [
+        {
+          "line": 7,
+          "text": "set -euo pipefail"
+        },
+        {
+          "line": 292,
+          "text": "BACKEND_MIG_UUID=$(python3 -c \""
+        },
+        {
+          "line": 293,
+          "text": "import json"
+        },
+        {
+          "line": 294,
+          "text": "d = json.load(open('config/system.json'))"
+        },
+        {
+          "line": 295,
+          "text": "eps = d.get('vllm_endpoints', [])"
+        },
+        {
+          "line": 296,
+          "text": "print(d.get('backend_mig_uuid') or (eps[0].get('mig_uuid', '') if eps else ''))"
+        },
+        {
+          "line": 297,
+          "text": "\" 2>/dev/null || echo \"\")"
+        },
+        {
+          "line": 299,
+          "text": "if [[ -n \"${BACKEND_MIG_UUID}\" ]] && nvidia-smi -L 2>/dev/null | grep -q \"${BACKEND_MIG_UUID}\"; then"
+        },
+        {
+          "line": 300,
+          "text": "export CUDA_VISIBLE_DEVICES=\"${BACKEND_MIG_UUID}\""
+        },
+        {
+          "line": 302,
+          "text": "else"
+        },
+        {
+          "line": 306,
+          "text": "export CUDA_VISIBLE_DEVICES=0"
+        }
+      ],
+      "cases": [
+        {
+          "name": "two_slices_backend_identifier_listed",
+          "settings": {
+            "backend_mig_uuid": "MIG-00000000-0000-0000-0000-00000000000b",
+            "vllm_endpoints": [
+              {
+                "mig_uuid": "MIG-00000000-0000-0000-0000-00000000000a"
+              },
+              {
+                "mig_uuid": "MIG-00000000-0000-0000-0000-00000000000b"
+              }
+            ]
+          },
+          "nvidia_smi_lists": [
+            "MIG-00000000-0000-0000-0000-00000000000a",
+            "MIG-00000000-0000-0000-0000-00000000000b"
+          ],
+          "expected": "MIG-00000000-0000-0000-0000-00000000000b"
+        },
+        {
+          "name": "two_slices_backend_key_absent_uses_endpoint_0",
+          "settings": {
+            "vllm_endpoints": [
+              {
+                "mig_uuid": "MIG-00000000-0000-0000-0000-00000000000a"
+              },
+              {
+                "mig_uuid": "MIG-00000000-0000-0000-0000-00000000000b"
+              }
+            ]
+          },
+          "nvidia_smi_lists": [
+            "MIG-00000000-0000-0000-0000-00000000000a",
+            "MIG-00000000-0000-0000-0000-00000000000b"
+          ],
+          "expected": "MIG-00000000-0000-0000-0000-00000000000a"
+        },
+        {
+          "name": "two_slices_backend_key_empty_uses_endpoint_0",
+          "settings": {
+            "backend_mig_uuid": "",
+            "vllm_endpoints": [
+              {
+                "mig_uuid": "MIG-00000000-0000-0000-0000-00000000000a"
+              },
+              {
+                "mig_uuid": "MIG-00000000-0000-0000-0000-00000000000b"
+              }
+            ]
+          },
+          "nvidia_smi_lists": [
+            "MIG-00000000-0000-0000-0000-00000000000a",
+            "MIG-00000000-0000-0000-0000-00000000000b"
+          ],
+          "expected": "MIG-00000000-0000-0000-0000-00000000000a"
+        },
+        {
+          "name": "two_slices_backend_key_null_uses_endpoint_0",
+          "settings": {
+            "backend_mig_uuid": null,
+            "vllm_endpoints": [
+              {
+                "mig_uuid": "MIG-00000000-0000-0000-0000-00000000000a"
+              },
+              {
+                "mig_uuid": "MIG-00000000-0000-0000-0000-00000000000b"
+              }
+            ]
+          },
+          "nvidia_smi_lists": [
+            "MIG-00000000-0000-0000-0000-00000000000a",
+            "MIG-00000000-0000-0000-0000-00000000000b"
+          ],
+          "expected": "MIG-00000000-0000-0000-0000-00000000000a"
+        },
+        {
+          "name": "no_slices_listed",
+          "settings": {
+            "backend_mig_uuid": "MIG-00000000-0000-0000-0000-00000000000b",
+            "vllm_endpoints": [
+              {
+                "mig_uuid": "MIG-00000000-0000-0000-0000-00000000000a"
+              },
+              {
+                "mig_uuid": "MIG-00000000-0000-0000-0000-00000000000b"
+              }
+            ]
+          },
+          "nvidia_smi_lists": [],
+          "expected": "0"
+        },
+        {
+          "name": "stale_backend_identifier",
+          "settings": {
+            "backend_mig_uuid": "MIG-00000000-0000-0000-0000-00000000000c",
+            "vllm_endpoints": [
+              {
+                "mig_uuid": "MIG-00000000-0000-0000-0000-00000000000a"
+              },
+              {
+                "mig_uuid": "MIG-00000000-0000-0000-0000-00000000000b"
+              }
+            ]
+          },
+          "nvidia_smi_lists": [
+            "MIG-00000000-0000-0000-0000-00000000000a",
+            "MIG-00000000-0000-0000-0000-00000000000b"
+          ],
+          "expected": "0"
+        },
+        {
+          "name": "nothing_configured_no_endpoints",
+          "settings": {},
+          "nvidia_smi_lists": [
+            "MIG-00000000-0000-0000-0000-00000000000a",
+            "MIG-00000000-0000-0000-0000-00000000000b"
+          ],
+          "expected": "0"
+        },
+        {
+          "name": "endpoint_0_without_identifier",
+          "settings": {
+            "vllm_endpoints": [
+              {
+                "model": "synthetic-org/model-a"
+              }
+            ]
+          },
+          "nvidia_smi_lists": [
+            "MIG-00000000-0000-0000-0000-00000000000a",
+            "MIG-00000000-0000-0000-0000-00000000000b"
+          ],
+          "expected": "0"
+        },
+        {
+          "name": "settings_file_unreadable",
+          "settings": null,
+          "nvidia_smi_lists": [
+            "MIG-00000000-0000-0000-0000-00000000000a",
+            "MIG-00000000-0000-0000-0000-00000000000b"
+          ],
+          "expected": "0"
+        },
+        {
+          "name": "nvidia_smi_fails",
+          "settings": {
+            "backend_mig_uuid": "MIG-00000000-0000-0000-0000-00000000000b",
+            "vllm_endpoints": [
+              {
+                "mig_uuid": "MIG-00000000-0000-0000-0000-00000000000a"
+              },
+              {
+                "mig_uuid": "MIG-00000000-0000-0000-0000-00000000000b"
+              }
+            ]
+          },
+          "nvidia_smi_lists": null,
+          "expected": "0"
+        }
+      ]
+    }
+  },
+  "exported_names": [
+    "CUDA_VISIBLE_DEVICES",
+    "PYTHONWARNINGS"
+  ],
+  "pinned_blocks": [
+    {
+      "name": "backend_start",
+      "first_line": "BACKEND_MIG_UUID=$(python3 -c \"",
+      "last_line": "cleanup",
+      "lines": [
+        292,
+        341
+      ],
+      "code_line_count": 39,
+      "sha256": "f894160dd919cb8cd99972f344b7be46be06234aa664b971b0495f7fe87ae0b8"
+    }
+  ]
+}

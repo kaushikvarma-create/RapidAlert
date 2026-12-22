@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from backend.core import env as env_file
+from backend.core.settings import features
+from backend.core.settings.store import SettingsFileInvalid
 
 logger = logging.getLogger("RapidAlert.Network")
 
@@ -417,7 +419,12 @@ class NetworkService:
             return
         merged = net_cfg.model_dump()
         merged["wifi_client_ssid"] = ssid
-        self.config_manager.update({"network": merged})
+        try:
+            self.config_manager.update({"network": merged})
+        except SettingsFileInvalid as exc:
+            # The Wi-Fi action itself has happened; only remembering the choice failed. The broken
+            # settings file is already reported by the store and must not be overwritten here.
+            logger.warning("Wi-Fi choice not saved: %s", exc)
 
     async def start_hotspot(self, ssid: Optional[str] = None, password: Optional[str] = None,
                             manual: bool = False) -> Dict[str, Any]:
@@ -687,6 +694,10 @@ class NetworkService:
     async def start_watchdog(self, interval_sec: float = 10.0):
         """Start background loop monitoring physical link transitions."""
         if self._watchdog_task and not self._watchdog_task.done():
+            return
+        if not features.network_management():
+            # "features": {"network_management": false} in config/system.json: the radio is left as it is.
+            logger.info("[Network Watchdog] Not started: features.network_management is false")
             return
 
         async def _loop():

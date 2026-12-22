@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Optional, List
 
+from backend.core import paths
 from backend.core.error_tracker import error_tracker
 
 
@@ -458,7 +459,7 @@ class StorageManager:
                     try:
                         p = Path(clip_path_str)
                         if not p.is_absolute():
-                            p = Path("data") / clip_path_str
+                            p = paths.data_dir() / clip_path_str
                         if p.exists():
                             p.unlink()
                     except Exception as e:

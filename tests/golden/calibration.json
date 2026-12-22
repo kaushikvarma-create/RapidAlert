@@ -1,0 +1,43 @@
+{
+  "code_constants": {
+    "TRIGGER_RESERVED_SLOTS": 1,
+    "FEED_TICK_SEC": 0.005,
+    "IDLE_TICK_SEC": 0.05,
+    "TUNE_INTERVAL_SEC": 15.0,
+    "LATENCY_UP_THRESH_SEC": 4.0,
+    "LATENCY_DN_THRESH_SEC": 12.0,
+    "CAMERA_RETRY_DELAY_SEC": 5,
+    "CAMERA_READ_TIMEOUT_SEC": 1.5,
+    "CAMERA_BUFFER_SIZE": 1,
+    "INGEST_FPS": 5,
+    "FRAME_HISTORY_SEC": 20,
+    "PRE_TRIGGER_OFFSETS": [-5.0, -2.0],
+    "POST_TRIGGER_OFFSETS": [2.5, 5.0],
+    "MAX_TRIGGER_FRAMES": 5,
+    "_RETRY_COUNT": 3,
+    "DeadlineScheduler.PLACEHOLDER_RETRY_SEC": 30.0,
+    "DeadlineScheduler.STALE_FRAME_SEC": 30.0,
+    "DeadlineScheduler.CHAIN_GRACE_SEC": 90.0
+  },
+  "code_literals": {
+    "routine_check_frames": {"count": 4, "span_sec": 10.0},
+    "model_endpoint_queue_size": {"function": "max", "floor": 20},
+    "model_request": {"max_tokens": 256, "temperature": 0.15, "repetition_penalty": 1.15, "chat_template_kwargs": {"enable_thinking": false}},
+    "model_http_timeout": {"total": 90, "connect": 5},
+    "frame_rate_gate": {"compare": "Lt", "numerator": 0.75, "divided_by": "INGEST_FPS"},
+    "night_hours": {"day_from": 6, "compare": ["LtE", "Lt"], "day_until": 21, "night_is_the_rest": true}
+  },
+  "system_json": {
+    "max_concurrency": 4,
+    "vllm_endpoints[].max_concurrent": [2, 2],
+    "vllm_endpoints[].queue_depth": [12, 12],
+    "dino_major_threshold": 0.06,
+    "dino_minor_threshold": 0.03,
+    "scene_threshold": 0.034,
+    "default_threshold": 0.034,
+    "vllm_max_seqs": 4,
+    "vllm_max_model_len": 6144,
+    "vlm_frame_width": 960,
+    "vlm_frame_quality": 90
+  }
+}

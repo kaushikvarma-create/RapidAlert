@@ -10,9 +10,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Dict, Optional
-
-import cv2
+from typing import Callable, Dict, Optional
 
 os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|framedrop;1|max_delay;0|timeout;2000000"
 
@@ -50,6 +48,7 @@ class CameraThread(threading.Thread):
         self.connected_mode = "OFFLINE"
 
     def run(self) -> None:
+        import cv2      # loaded on first use, so importing this module stays light
         nvdec_consecutive_failures = 0
         MAX_NVDEC_RETRIES = 2
         last_nvdec_upgrade_attempt = time.monotonic()
@@ -169,9 +168,12 @@ class CameraThread(threading.Thread):
 
 
 class CameraManager:
-    def __init__(self, config_path: Path, frame_store: FrameStore):
+    def __init__(self, config_path: Path, frame_store: FrameStore, capture_factory: Optional[Callable] = None):
         self.config_path = config_path
         self.frame_store = frame_store
+        # Makes the thread that feeds one camera: capture_factory(name, url, frame_store, stop_event). None (the
+        # default) is today's CameraThread with its NVDEC / OpenCV choice; the selftest passes a synthetic source.
+        self.capture_factory = capture_factory
         self._threads: Dict[str, CameraThread] = {}
         self._stop_events: Dict[str, threading.Event] = {}
         self._config: list[dict] = []
@@ -192,6 +194,12 @@ class CameraManager:
         self.sync()
         with self._lock:
             return [dict(c) for c in self._config]
+
+    def configured_names(self) -> list[str]:
+        """Names of the enabled cameras of the list as last loaded. Unlike get_config() it does not
+        read cameras.json again, so it never starts or stops a capture thread (GET /api/health/ready)."""
+        with self._lock:
+            return [c["name"] for c in self._config if c.get("enabled", True) and c.get("name")]
 
     def config_for_file(self) -> list[dict]:
         """The camera list as it is written to cameras.json: the login kept in .env is not in it."""
@@ -316,7 +324,10 @@ class CameraManager:
     def _start_thread(self, name: str, url: str) -> None:
         print(f"[CamMgr] Starting {name}")
         ev = threading.Event()
-        t = CameraThread(name, url, self.frame_store, ev, use_nvidia=True)
+        if self.capture_factory is None:
+            t = CameraThread(name, url, self.frame_store, ev, use_nvidia=True)
+        else:
+            t = self.capture_factory(name, url, self.frame_store, ev)
         t.start()
         with self._lock:
             self._threads[name] = t

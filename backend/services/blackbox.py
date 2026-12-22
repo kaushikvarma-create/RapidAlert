@@ -45,7 +45,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from backend.core.config import CONFIG_DIR, DATA_DIR
+from backend.core.config import DATA_DIR, SYSTEM_CONFIG_PATH
+from backend.core.settings import store as settings_store
 
 BLACKBOX_DIR = DATA_DIR / "blackbox"
 INTERVAL_SEC = 2.0
@@ -295,7 +296,7 @@ def _net_reading() -> Dict[str, Dict[str, Any]]:
 
 def dashboard_port() -> int:
     try:
-        return int(json.loads((CONFIG_DIR / "system.json").read_text()).get("dashboard_port", 7000))
+        return int(settings_store.read_fresh(SYSTEM_CONFIG_PATH).get("dashboard_port", 7000))
     except Exception:
         return 7000
 

@@ -1,0 +1,7 @@
+# Modules that the import probe does not import, because their import chain loads torch or
+# transformers at module level (computed from source). backend.main is never probed.
+# test_import_side_effects.py fails on a new name and on a name that no longer applies:
+# this file only shrinks; a module that leaves it is probed.
+# Rewritten with: python3 -m tests.architecture.test_import_side_effects --regenerate
+# A baseline may be rewritten only in a commit that carries the owner's sign-off.
+backend.services.scene_trigger  # loads torch through backend/services/scene_trigger.py

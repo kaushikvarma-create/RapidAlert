@@ -18,7 +18,9 @@ from pathlib import Path
 from typing import Optional, Dict, Any, List, Tuple
 
 from backend.core.config import SYSTEM_CONFIG_PATH
+from backend.core.settings import store as settings_store
 from backend.core.error_tracker import error_tracker
+from backend.platform.thor import model_runtime
 
 
 class ContainerManager:
@@ -42,13 +44,8 @@ class ContainerManager:
         self.warmup_grace_seconds = 180.0  # Allow 3 minutes for AWQ model loading before flagging unresponsive
 
     def _get_sys_config(self) -> dict:
-        try:
-            if self.config_path.exists():
-                with open(self.config_path, "r") as f:
-                    return json.load(f)
-        except Exception:
-            pass
-        return {}
+        # The file as written; a file that cannot be used gives its last good copy, else {} (as before).
+        return settings_store.read_fresh(self.config_path)
 
     @staticmethod
     def parse_uptime_seconds(started_at_str: str) -> float:
@@ -403,7 +400,8 @@ class ContainerManager:
         # The launch command is defined once, in scripts/start_vllm.sh, and shared with run.sh.
         # (It used to be written out here as well and had drifted from the launcher's copy.)
         # The script removes any existing container of this name and starts a fresh one.
-        cmd = [str(self.config_path.parent.parent / "scripts" / "start_vllm.sh"), str(index)]
+        # It is given the settings directory of the path resolver, as `models ensure` gives it.
+        cmd = [str(model_runtime.start_script()), str(index)]
 
         now = time.monotonic()
         self._restart_history.setdefault(cname, deque()).append(now)
@@ -416,6 +414,7 @@ class ContainerManager:
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                env=model_runtime.start_script_env(),
             )
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=60.0)
             if proc.returncode == 0:

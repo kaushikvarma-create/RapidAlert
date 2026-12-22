@@ -1,0 +1,722 @@
+{
+  "about": "WatchdogEmailer: system_state.json as written, and the previous run as classified from it. Clock frozen at 1800000000, process id 4242, zone IST-5:30.",
+  "prior_run": [
+    {
+      "case": "no file: first start",
+      "classified_as": null,
+      "mail": null,
+      "previous_file": null,
+      "this_start": {
+        "boot_id": "boot-B",
+        "seconds_since_the_machine_booted": 300
+      }
+    },
+    {
+      "case": "RUNNING, same boot id: the process died",
+      "classified_as": "UNEXPECTED_CRASH_RECOVERY",
+      "mail": {
+        "cooldown_sec": 0.0,
+        "details": {
+          "Current Process PID": 4242,
+          "Current Recovery Time": "15 Jan 2027 13:30:00 IST",
+          "Estimated Downtime": "1h 1m 40s",
+          "Host Boot Time": "15 Jan 2027 10:43:20 IST",
+          "Incident Reason": "Process Crash / Abrupt Termination",
+          "Last Heartbeat": "text of the last heartbeat",
+          "Previous Process PID": 111,
+          "Watchdog Process Sanitation": "Zero rogue processes detected (Clean Boot)"
+        },
+        "event_type": "UNEXPECTED_CRASH_RECOVERY",
+        "message": "RapidAlert recovered after an unexpected process crash or sudden termination. Last recorded heartbeat: text of the last heartbeat. Offline duration: 1h 1m 40s. Camera feeds and inference pipelines have been re-initialized.",
+        "remediation": "Review Linux dmesg, system logs, or GPU memory utilization for OOM / kernel signals.",
+        "severity": "CRITICAL",
+        "title": "⚠️ Crash Recovery: RapidAlert Restarted After Unexpected Termination"
+      },
+      "previous_file": {
+        "boot_id": "boot-A",
+        "boot_time_str": "text of the start time",
+        "boot_wall_time": 1799991000.0,
+        "host_boot_ts": 1799990000.0,
+        "last_heartbeat": 1799996300.0,
+        "last_heartbeat_str": "text of the last heartbeat",
+        "pid": 111,
+        "status": "RUNNING"
+      },
+      "this_start": {
+        "boot_id": "boot-A",
+        "seconds_since_the_machine_booted": 10000
+      }
+    },
+    {
+      "case": "RUNNING, other boot id: the machine went down",
+      "classified_as": "POWER_OUTAGE_RECOVERY",
+      "mail": {
+        "cooldown_sec": 0.0,
+        "details": {
+          "Current Process PID": 4242,
+          "Current Recovery Time": "15 Jan 2027 13:30:00 IST",
+          "Estimated Downtime": "1h 1m 40s",
+          "Heat and power before the stop": "synthetic readings before the stop",
+          "Host Boot Time": "15 Jan 2027 13:25:00 IST",
+          "Incident Reason": "Hardware Power Loss / Host Reboot",
+          "Kernel messages in the final 5 minutes": "synthetic kernel line",
+          "Last Heartbeat": "text of the last heartbeat",
+          "Previous Process PID": 111,
+          "Watchdog Process Sanitation": "Zero rogue processes detected (Clean Boot)"
+        },
+        "event_type": "POWER_OUTAGE_RECOVERY",
+        "message": "RapidAlert detected an abrupt physical host power outage / system reboot. The host restarted at 15 Jan 2027 13:25:00 IST. Estimated offline downtime: 1h 1m 40s. The service has started again; separate mails report any part that does not come back.",
+        "remediation": "Check facility UPS battery backup and main power circuit. Ensure uninterrupted power supply.",
+        "severity": "CRITICAL",
+        "title": "⚡ Power Outage Recovery: RapidAlert Re-established"
+      },
+      "previous_file": {
+        "boot_id": "boot-A",
+        "boot_time_str": "text of the start time",
+        "boot_wall_time": 1799991000.0,
+        "host_boot_ts": 1799990000.0,
+        "last_heartbeat": 1799996300.0,
+        "last_heartbeat_str": "text of the last heartbeat",
+        "pid": 111,
+        "status": "RUNNING"
+      },
+      "this_start": {
+        "boot_id": "boot-B",
+        "seconds_since_the_machine_booted": 300
+      }
+    },
+    {
+      "case": "RUNNING, same boot id although the recorded boot time is hours off (stale clock)",
+      "classified_as": "UNEXPECTED_CRASH_RECOVERY",
+      "mail": {
+        "cooldown_sec": 0.0,
+        "details": {
+          "Current Process PID": 4242,
+          "Current Recovery Time": "15 Jan 2027 13:30:00 IST",
+          "Estimated Downtime": "1h 1m 40s",
+          "Host Boot Time": "15 Jan 2027 10:43:20 IST",
+          "Incident Reason": "Process Crash / Abrupt Termination",
+          "Last Heartbeat": "text of the last heartbeat",
+          "Previous Process PID": 111,
+          "Watchdog Process Sanitation": "Zero rogue processes detected (Clean Boot)"
+        },
+        "event_type": "UNEXPECTED_CRASH_RECOVERY",
+        "message": "RapidAlert recovered after an unexpected process crash or sudden termination. Last recorded heartbeat: text of the last heartbeat. Offline duration: 1h 1m 40s. Camera feeds and inference pipelines have been re-initialized.",
+        "remediation": "Review Linux dmesg, system logs, or GPU memory utilization for OOM / kernel signals.",
+        "severity": "CRITICAL",
+        "title": "⚠️ Crash Recovery: RapidAlert Restarted After Unexpected Termination"
+      },
+      "previous_file": {
+        "boot_id": "boot-A",
+        "boot_time_str": "text of the start time",
+        "boot_wall_time": 1799991000.0,
+        "host_boot_ts": 1799910000.0,
+        "last_heartbeat": 1799996300.0,
+        "last_heartbeat_str": "text of the last heartbeat",
+        "pid": 111,
+        "status": "RUNNING"
+      },
+      "this_start": {
+        "boot_id": "boot-A",
+        "seconds_since_the_machine_booted": 10000
+      }
+    },
+    {
+      "case": "RUNNING, file without boot id (older build), boot time moved by more than 15 s",
+      "classified_as": "POWER_OUTAGE_RECOVERY",
+      "mail": {
+        "cooldown_sec": 0.0,
+        "details": {
+          "Current Process PID": 4242,
+          "Current Recovery Time": "15 Jan 2027 13:30:00 IST",
+          "Estimated Downtime": "1h 1m 40s",
+          "Heat and power before the stop": "synthetic readings before the stop",
+          "Host Boot Time": "15 Jan 2027 13:25:00 IST",
+          "Incident Reason": "Hardware Power Loss / Host Reboot",
+          "Kernel messages in the final 5 minutes": "synthetic kernel line",
+          "Last Heartbeat": "text of the last heartbeat",
+          "Previous Process PID": 111,
+          "Watchdog Process Sanitation": "Zero rogue processes detected (Clean Boot)"
+        },
+        "event_type": "POWER_OUTAGE_RECOVERY",
+        "message": "RapidAlert detected an abrupt physical host power outage / system reboot. The host restarted at 15 Jan 2027 13:25:00 IST. Estimated offline downtime: 1h 1m 40s. The service has started again; separate mails report any part that does not come back.",
+        "remediation": "Check facility UPS battery backup and main power circuit. Ensure uninterrupted power supply.",
+        "severity": "CRITICAL",
+        "title": "⚡ Power Outage Recovery: RapidAlert Re-established"
+      },
+      "previous_file": {
+        "boot_time_str": "text of the start time",
+        "boot_wall_time": 1799991000.0,
+        "host_boot_ts": 1799990000.0,
+        "last_heartbeat": 1799996300.0,
+        "last_heartbeat_str": "text of the last heartbeat",
+        "pid": 111,
+        "status": "RUNNING"
+      },
+      "this_start": {
+        "boot_id": "boot-B",
+        "seconds_since_the_machine_booted": 300
+      }
+    },
+    {
+      "case": "RUNNING, file without boot id, boot time within 15 s, heartbeat after the boot",
+      "classified_as": "UNEXPECTED_CRASH_RECOVERY",
+      "mail": {
+        "cooldown_sec": 0.0,
+        "details": {
+          "Current Process PID": 4242,
+          "Current Recovery Time": "15 Jan 2027 13:30:00 IST",
+          "Estimated Downtime": "1h 1m 40s",
+          "Host Boot Time": "15 Jan 2027 10:43:15 IST",
+          "Incident Reason": "Process Crash / Abrupt Termination",
+          "Last Heartbeat": "text of the last heartbeat",
+          "Previous Process PID": 111,
+          "Watchdog Process Sanitation": "Zero rogue processes detected (Clean Boot)"
+        },
+        "event_type": "UNEXPECTED_CRASH_RECOVERY",
+        "message": "RapidAlert recovered after an unexpected process crash or sudden termination. Last recorded heartbeat: text of the last heartbeat. Offline duration: 1h 1m 40s. Camera feeds and inference pipelines have been re-initialized.",
+        "remediation": "Review Linux dmesg, system logs, or GPU memory utilization for OOM / kernel signals.",
+        "severity": "CRITICAL",
+        "title": "⚠️ Crash Recovery: RapidAlert Restarted After Unexpected Termination"
+      },
+      "previous_file": {
+        "boot_time_str": "text of the start time",
+        "boot_wall_time": 1799991000.0,
+        "host_boot_ts": 1799990000.0,
+        "last_heartbeat": 1799996300.0,
+        "last_heartbeat_str": "text of the last heartbeat",
+        "pid": 111,
+        "status": "RUNNING"
+      },
+      "this_start": {
+        "boot_id": "boot-B",
+        "seconds_since_the_machine_booted": 10005
+      }
+    },
+    {
+      "case": "RUNNING, file without boot id, boot time moved by 16 s: just over the 15 s tolerance",
+      "classified_as": "POWER_OUTAGE_RECOVERY",
+      "mail": {
+        "cooldown_sec": 0.0,
+        "details": {
+          "Current Process PID": 4242,
+          "Current Recovery Time": "15 Jan 2027 13:30:00 IST",
+          "Estimated Downtime": "1h 1m 40s",
+          "Heat and power before the stop": "synthetic readings before the stop",
+          "Host Boot Time": "15 Jan 2027 10:43:04 IST",
+          "Incident Reason": "Hardware Power Loss / Host Reboot",
+          "Kernel messages in the final 5 minutes": "synthetic kernel line",
+          "Last Heartbeat": "text of the last heartbeat",
+          "Previous Process PID": 111,
+          "Watchdog Process Sanitation": "Zero rogue processes detected (Clean Boot)"
+        },
+        "event_type": "POWER_OUTAGE_RECOVERY",
+        "message": "RapidAlert detected an abrupt physical host power outage / system reboot. The host restarted at 15 Jan 2027 10:43:04 IST. Estimated offline downtime: 1h 1m 40s. The service has started again; separate mails report any part that does not come back.",
+        "remediation": "Check facility UPS battery backup and main power circuit. Ensure uninterrupted power supply.",
+        "severity": "CRITICAL",
+        "title": "⚡ Power Outage Recovery: RapidAlert Re-established"
+      },
+      "previous_file": {
+        "boot_time_str": "text of the start time",
+        "boot_wall_time": 1799991000.0,
+        "host_boot_ts": 1799990000.0,
+        "last_heartbeat": 1799996300.0,
+        "last_heartbeat_str": "text of the last heartbeat",
+        "pid": 111,
+        "status": "RUNNING"
+      },
+      "this_start": {
+        "boot_id": "boot-B",
+        "seconds_since_the_machine_booted": 10016
+      }
+    },
+    {
+      "case": "RUNNING, file without boot id, boot time moved by 14 s: just inside the 15 s tolerance",
+      "classified_as": "UNEXPECTED_CRASH_RECOVERY",
+      "mail": {
+        "cooldown_sec": 0.0,
+        "details": {
+          "Current Process PID": 4242,
+          "Current Recovery Time": "15 Jan 2027 13:30:00 IST",
+          "Estimated Downtime": "1h 1m 40s",
+          "Host Boot Time": "15 Jan 2027 10:43:06 IST",
+          "Incident Reason": "Process Crash / Abrupt Termination",
+          "Last Heartbeat": "text of the last heartbeat",
+          "Previous Process PID": 111,
+          "Watchdog Process Sanitation": "Zero rogue processes detected (Clean Boot)"
+        },
+        "event_type": "UNEXPECTED_CRASH_RECOVERY",
+        "message": "RapidAlert recovered after an unexpected process crash or sudden termination. Last recorded heartbeat: text of the last heartbeat. Offline duration: 1h 1m 40s. Camera feeds and inference pipelines have been re-initialized.",
+        "remediation": "Review Linux dmesg, system logs, or GPU memory utilization for OOM / kernel signals.",
+        "severity": "CRITICAL",
+        "title": "⚠️ Crash Recovery: RapidAlert Restarted After Unexpected Termination"
+      },
+      "previous_file": {
+        "boot_time_str": "text of the start time",
+        "boot_wall_time": 1799991000.0,
+        "host_boot_ts": 1799990000.0,
+        "last_heartbeat": 1799996300.0,
+        "last_heartbeat_str": "text of the last heartbeat",
+        "pid": 111,
+        "status": "RUNNING"
+      },
+      "this_start": {
+        "boot_id": "boot-B",
+        "seconds_since_the_machine_booted": 10014
+      }
+    },
+    {
+      "case": "RUNNING, file without boot id and boot time, last heartbeat older than this boot",
+      "classified_as": "POWER_OUTAGE_RECOVERY",
+      "mail": {
+        "cooldown_sec": 0.0,
+        "details": {
+          "Current Process PID": 4242,
+          "Current Recovery Time": "15 Jan 2027 13:30:00 IST",
+          "Estimated Downtime": "1h 1m 40s",
+          "Heat and power before the stop": "synthetic readings before the stop",
+          "Host Boot Time": "15 Jan 2027 13:25:00 IST",
+          "Incident Reason": "Hardware Power Loss / Host Reboot",
+          "Kernel messages in the final 5 minutes": "synthetic kernel line",
+          "Last Heartbeat": "text of the last heartbeat",
+          "Previous Process PID": 111,
+          "Watchdog Process Sanitation": "Zero rogue processes detected (Clean Boot)"
+        },
+        "event_type": "POWER_OUTAGE_RECOVERY",
+        "message": "RapidAlert detected an abrupt physical host power outage / system reboot. The host restarted at 15 Jan 2027 13:25:00 IST. Estimated offline downtime: 1h 1m 40s. The service has started again; separate mails report any part that does not come back.",
+        "remediation": "Check facility UPS battery backup and main power circuit. Ensure uninterrupted power supply.",
+        "severity": "CRITICAL",
+        "title": "⚡ Power Outage Recovery: RapidAlert Re-established"
+      },
+      "previous_file": {
+        "boot_wall_time": 1799991000.0,
+        "last_heartbeat": 1799996300.0,
+        "last_heartbeat_str": "text of the last heartbeat",
+        "pid": 111,
+        "status": "RUNNING"
+      },
+      "this_start": {
+        "boot_id": "boot-B",
+        "seconds_since_the_machine_booted": 300
+      }
+    },
+    {
+      "case": "RUNNING, file without boot id and boot time, last heartbeat after this boot",
+      "classified_as": "UNEXPECTED_CRASH_RECOVERY",
+      "mail": {
+        "cooldown_sec": 0.0,
+        "details": {
+          "Current Process PID": 4242,
+          "Current Recovery Time": "15 Jan 2027 13:30:00 IST",
+          "Estimated Downtime": "1h 1m 40s",
+          "Host Boot Time": "15 Jan 2027 10:43:20 IST",
+          "Incident Reason": "Process Crash / Abrupt Termination",
+          "Last Heartbeat": "text of the last heartbeat",
+          "Previous Process PID": 111,
+          "Watchdog Process Sanitation": "Zero rogue processes detected (Clean Boot)"
+        },
+        "event_type": "UNEXPECTED_CRASH_RECOVERY",
+        "message": "RapidAlert recovered after an unexpected process crash or sudden termination. Last recorded heartbeat: text of the last heartbeat. Offline duration: 1h 1m 40s. Camera feeds and inference pipelines have been re-initialized.",
+        "remediation": "Review Linux dmesg, system logs, or GPU memory utilization for OOM / kernel signals.",
+        "severity": "CRITICAL",
+        "title": "⚠️ Crash Recovery: RapidAlert Restarted After Unexpected Termination"
+      },
+      "previous_file": {
+        "boot_wall_time": 1799991000.0,
+        "last_heartbeat": 1799996300.0,
+        "last_heartbeat_str": "text of the last heartbeat",
+        "pid": 111,
+        "status": "RUNNING"
+      },
+      "this_start": {
+        "boot_id": "boot-B",
+        "seconds_since_the_machine_booted": 10000
+      }
+    },
+    {
+      "case": "CLEAN_SHUTDOWN, the service was started again",
+      "classified_as": "SYSTEM_RESTART",
+      "mail": {
+        "cooldown_sec": 0.0,
+        "details": {
+          "Host Boot Time": "15 Jan 2027 10:43:20 IST",
+          "Process PID": 4242,
+          "Startup Event": "Service Restart",
+          "Startup Timestamp": "15 Jan 2027 13:30:00 IST",
+          "Status": "Healthy & Streaming",
+          "Watchdog Process Sanitation": "Zero rogue processes detected (Clean Boot)"
+        },
+        "event_type": "SYSTEM_RESTART",
+        "message": "RapidAlert surveillance service was restarted (PID 4242). Previous shutdown was graceful (synthetic reason). All feeds and AI models are running normally.",
+        "remediation": "Service is healthy and active. No action needed.",
+        "severity": "INFO",
+        "title": "🔄 RapidAlert Surveillance Engine Restarted & Online"
+      },
+      "previous_file": {
+        "pid": 111,
+        "reason": "synthetic reason",
+        "shutdown_at": 1799999940.0,
+        "shutdown_at_str": "text of the shutdown time",
+        "status": "CLEAN_SHUTDOWN"
+      },
+      "this_start": {
+        "boot_id": "boot-A",
+        "seconds_since_the_machine_booted": 10000
+      }
+    },
+    {
+      "case": "CLEAN_SHUTDOWN, then the machine was restarted; this start is 300 s after its boot",
+      "classified_as": "SYSTEM_RESTART",
+      "mail": {
+        "cooldown_sec": 0.0,
+        "details": {
+          "Host Boot Time": "15 Jan 2027 13:25:00 IST",
+          "Process PID": 4242,
+          "Startup Event": "Service Restart",
+          "Startup Timestamp": "15 Jan 2027 13:30:00 IST",
+          "Status": "Healthy & Streaming",
+          "Watchdog Process Sanitation": "Zero rogue processes detected (Clean Boot)"
+        },
+        "event_type": "SYSTEM_RESTART",
+        "message": "RapidAlert surveillance service was restarted (PID 4242). Previous shutdown was graceful (synthetic reason). All feeds and AI models are running normally.",
+        "remediation": "Service is healthy and active. No action needed.",
+        "severity": "INFO",
+        "title": "🔄 RapidAlert Surveillance Engine Restarted & Online"
+      },
+      "previous_file": {
+        "pid": 111,
+        "reason": "synthetic reason",
+        "shutdown_at": 1799999940.0,
+        "shutdown_at_str": "text of the shutdown time",
+        "status": "CLEAN_SHUTDOWN"
+      },
+      "this_start": {
+        "boot_id": "boot-B",
+        "seconds_since_the_machine_booted": 300
+      }
+    },
+    {
+      "case": "CLEAN_SHUTDOWN, then the machine was restarted; this start is 5 s after its boot",
+      "classified_as": "THOR_SYSTEM_REBOOT",
+      "mail": {
+        "cooldown_sec": 0.0,
+        "details": {
+          "Host Boot Time": "15 Jan 2027 13:29:55 IST",
+          "Process PID": 4242,
+          "Startup Event": "Host Reboot",
+          "Startup Timestamp": "15 Jan 2027 13:30:00 IST",
+          "Status": "Healthy & Streaming",
+          "Watchdog Process Sanitation": "Zero rogue processes detected (Clean Boot)"
+        },
+        "event_type": "THOR_SYSTEM_REBOOT",
+        "message": "NVIDIA Thor system was rebooted and is now fully online. RapidAlert surveillance pipelines, camera streams, and vLLM inference instances have initialized cleanly.",
+        "remediation": "System reboot was clean and normal. All feeds active.",
+        "severity": "INFO",
+        "title": "⚡ NVIDIA Thor Host Rebooted & Online"
+      },
+      "previous_file": {
+        "pid": 111,
+        "reason": "synthetic reason",
+        "shutdown_at": 1799999940.0,
+        "shutdown_at_str": "text of the shutdown time",
+        "status": "CLEAN_SHUTDOWN"
+      },
+      "this_start": {
+        "boot_id": "boot-B",
+        "seconds_since_the_machine_booted": 5
+      }
+    },
+    {
+      "case": "CLEAN_SHUTDOWN, then the machine was restarted; this start is 9 s after its boot",
+      "classified_as": "THOR_SYSTEM_REBOOT",
+      "mail": {
+        "cooldown_sec": 0.0,
+        "details": {
+          "Host Boot Time": "15 Jan 2027 13:29:51 IST",
+          "Process PID": 4242,
+          "Startup Event": "Host Reboot",
+          "Startup Timestamp": "15 Jan 2027 13:30:00 IST",
+          "Status": "Healthy & Streaming",
+          "Watchdog Process Sanitation": "Zero rogue processes detected (Clean Boot)"
+        },
+        "event_type": "THOR_SYSTEM_REBOOT",
+        "message": "NVIDIA Thor system was rebooted and is now fully online. RapidAlert surveillance pipelines, camera streams, and vLLM inference instances have initialized cleanly.",
+        "remediation": "System reboot was clean and normal. All feeds active.",
+        "severity": "INFO",
+        "title": "⚡ NVIDIA Thor Host Rebooted & Online"
+      },
+      "previous_file": {
+        "pid": 111,
+        "reason": "synthetic reason",
+        "shutdown_at": 1799999940.0,
+        "shutdown_at_str": "text of the shutdown time",
+        "status": "CLEAN_SHUTDOWN"
+      },
+      "this_start": {
+        "boot_id": "boot-B",
+        "seconds_since_the_machine_booted": 9
+      }
+    },
+    {
+      "case": "CLEAN_SHUTDOWN, then the machine was restarted; this start is 11 s after its boot",
+      "classified_as": "SYSTEM_RESTART",
+      "mail": {
+        "cooldown_sec": 0.0,
+        "details": {
+          "Host Boot Time": "15 Jan 2027 13:29:49 IST",
+          "Process PID": 4242,
+          "Startup Event": "Service Restart",
+          "Startup Timestamp": "15 Jan 2027 13:30:00 IST",
+          "Status": "Healthy & Streaming",
+          "Watchdog Process Sanitation": "Zero rogue processes detected (Clean Boot)"
+        },
+        "event_type": "SYSTEM_RESTART",
+        "message": "RapidAlert surveillance service was restarted (PID 4242). Previous shutdown was graceful (synthetic reason). All feeds and AI models are running normally.",
+        "remediation": "Service is healthy and active. No action needed.",
+        "severity": "INFO",
+        "title": "🔄 RapidAlert Surveillance Engine Restarted & Online"
+      },
+      "previous_file": {
+        "pid": 111,
+        "reason": "synthetic reason",
+        "shutdown_at": 1799999940.0,
+        "shutdown_at_str": "text of the shutdown time",
+        "status": "CLEAN_SHUTDOWN"
+      },
+      "this_start": {
+        "boot_id": "boot-B",
+        "seconds_since_the_machine_booted": 11
+      }
+    },
+    {
+      "case": "CLEAN_SHUTDOWN followed by one more heartbeat (the file says RUNNING again)",
+      "classified_as": "UNEXPECTED_CRASH_RECOVERY",
+      "mail": {
+        "cooldown_sec": 0.0,
+        "details": {
+          "Current Process PID": 4242,
+          "Current Recovery Time": "15 Jan 2027 13:30:00 IST",
+          "Estimated Downtime": "45s",
+          "Host Boot Time": "15 Jan 2027 10:43:20 IST",
+          "Incident Reason": "Process Crash / Abrupt Termination",
+          "Last Heartbeat": "text of the last heartbeat",
+          "Previous Process PID": 111,
+          "Watchdog Process Sanitation": "Zero rogue processes detected (Clean Boot)"
+        },
+        "event_type": "UNEXPECTED_CRASH_RECOVERY",
+        "message": "RapidAlert recovered after an unexpected process crash or sudden termination. Last recorded heartbeat: text of the last heartbeat. Offline duration: 45s. Camera feeds and inference pipelines have been re-initialized.",
+        "remediation": "Review Linux dmesg, system logs, or GPU memory utilization for OOM / kernel signals.",
+        "severity": "CRITICAL",
+        "title": "⚠️ Crash Recovery: RapidAlert Restarted After Unexpected Termination"
+      },
+      "previous_file": {
+        "last_heartbeat": 1799999955.0,
+        "last_heartbeat_str": "text of the last heartbeat",
+        "pid": 111,
+        "reason": "synthetic reason",
+        "shutdown_at": 1799999940.0,
+        "shutdown_at_str": "text of the shutdown time",
+        "status": "RUNNING"
+      },
+      "this_start": {
+        "boot_id": "boot-A",
+        "seconds_since_the_machine_booted": 10000
+      }
+    },
+    {
+      "case": "another status word, same boot id",
+      "classified_as": "SYSTEM_RESTART",
+      "mail": {
+        "cooldown_sec": 0.0,
+        "details": {
+          "Host Boot Time": "15 Jan 2027 10:43:20 IST",
+          "Process PID": 4242,
+          "Startup Event": "Service Restart",
+          "Startup Timestamp": "15 Jan 2027 13:30:00 IST",
+          "Status": "Healthy & Streaming",
+          "Watchdog Process Sanitation": "Zero rogue processes detected (Clean Boot)"
+        },
+        "event_type": "SYSTEM_RESTART",
+        "message": "RapidAlert surveillance service was restarted (PID 4242). Previous shutdown was graceful (Clean Shutdown). All feeds and AI models are running normally.",
+        "remediation": "Service is healthy and active. No action needed.",
+        "severity": "INFO",
+        "title": "🔄 RapidAlert Surveillance Engine Restarted & Online"
+      },
+      "previous_file": {
+        "boot_id": "boot-A",
+        "status": "SOMETHING_ELSE"
+      },
+      "this_start": {
+        "boot_id": "boot-A",
+        "seconds_since_the_machine_booted": 10000
+      }
+    },
+    {
+      "case": "another status word, other boot id",
+      "classified_as": "THOR_SYSTEM_REBOOT",
+      "mail": {
+        "cooldown_sec": 0.0,
+        "details": {
+          "Host Boot Time": "15 Jan 2027 13:25:00 IST",
+          "Process PID": 4242,
+          "Startup Event": "Host Reboot",
+          "Startup Timestamp": "15 Jan 2027 13:30:00 IST",
+          "Status": "Healthy & Streaming",
+          "Watchdog Process Sanitation": "Zero rogue processes detected (Clean Boot)"
+        },
+        "event_type": "THOR_SYSTEM_REBOOT",
+        "message": "NVIDIA Thor system was rebooted and is now fully online. RapidAlert surveillance pipelines, camera streams, and vLLM inference instances have initialized cleanly.",
+        "remediation": "System reboot was clean and normal. All feeds active.",
+        "severity": "INFO",
+        "title": "⚡ NVIDIA Thor Host Rebooted & Online"
+      },
+      "previous_file": {
+        "boot_id": "boot-A",
+        "status": "SOMETHING_ELSE"
+      },
+      "this_start": {
+        "boot_id": "boot-B",
+        "seconds_since_the_machine_booted": 300
+      }
+    },
+    {
+      "case": "a file without a status word",
+      "classified_as": "SYSTEM_RESTART",
+      "mail": {
+        "cooldown_sec": 0.0,
+        "details": {
+          "Host Boot Time": "15 Jan 2027 13:25:00 IST",
+          "Process PID": 4242,
+          "Startup Event": "Service Restart",
+          "Startup Timestamp": "15 Jan 2027 13:30:00 IST",
+          "Status": "Healthy & Streaming",
+          "Watchdog Process Sanitation": "Zero rogue processes detected (Clean Boot)"
+        },
+        "event_type": "SYSTEM_RESTART",
+        "message": "RapidAlert surveillance service was restarted (PID 4242). Previous shutdown was graceful (Clean Shutdown). All feeds and AI models are running normally.",
+        "remediation": "Service is healthy and active. No action needed.",
+        "severity": "INFO",
+        "title": "🔄 RapidAlert Surveillance Engine Restarted & Online"
+      },
+      "previous_file": {
+        "pid": 111
+      },
+      "this_start": {
+        "boot_id": "boot-B",
+        "seconds_since_the_machine_booted": 300
+      }
+    }
+  ],
+  "written": {
+    "clean shutdown": {
+      "pid": 4242,
+      "reason": "synthetic reason",
+      "shutdown_at": 1800000000.0,
+      "shutdown_at_str": "15 Jan 2027 13:30:00 IST",
+      "status": "CLEAN_SHUTDOWN"
+    },
+    "heartbeat on a CLEAN_SHUTDOWN file": {
+      "last_heartbeat": 1800000000.0,
+      "last_heartbeat_str": "15 Jan 2027 13:30:00 IST",
+      "pid": 111,
+      "reason": "synthetic reason",
+      "shutdown_at": 1799999940.0,
+      "shutdown_at_str": "text of the shutdown time",
+      "status": "RUNNING"
+    },
+    "heartbeat on a RUNNING file": {
+      "boot_id": "boot-A",
+      "boot_time_str": "text of the start time",
+      "boot_wall_time": 1799991000.0,
+      "host_boot_ts": 1799990000.0,
+      "last_heartbeat": 1800000000.0,
+      "last_heartbeat_str": "15 Jan 2027 13:30:00 IST",
+      "pid": 111,
+      "status": "RUNNING"
+    },
+    "heartbeat on a file cut off in the middle": {
+      "not JSON": "{\"status\": \"RUNN"
+    },
+    "heartbeat without a file": {
+      "boot_wall_time": 1800000000.0,
+      "last_heartbeat": 1800000000.0,
+      "last_heartbeat_str": "15 Jan 2027 13:30:00 IST",
+      "pid": 4242,
+      "status": "RUNNING"
+    },
+    "start with a RUNNING file": {
+      "file_after": {
+        "boot_id": "boot-B",
+        "boot_time_str": "15 Jan 2027 13:30:00 IST",
+        "boot_wall_time": 1800000000.0,
+        "host_boot_ts": 1799999700.0,
+        "last_heartbeat": 1800000000.0,
+        "last_heartbeat_str": "15 Jan 2027 13:30:00 IST",
+        "pid": 4242,
+        "status": "RUNNING"
+      },
+      "handed_to_the_audit": {
+        "boot_id": "boot-A",
+        "boot_time_str": "text of the start time",
+        "boot_wall_time": 1799991000.0,
+        "host_boot_ts": 1799990000.0,
+        "last_heartbeat": 1799996300.0,
+        "last_heartbeat_str": "text of the last heartbeat",
+        "pid": 111,
+        "status": "RUNNING"
+      },
+      "kept_for_the_boot_report": {
+        "boot_id": "boot-A",
+        "boot_time_str": "text of the start time",
+        "boot_wall_time": 1799991000.0,
+        "host_boot_ts": 1799990000.0,
+        "last_heartbeat": 1799996300.0,
+        "last_heartbeat_str": "text of the last heartbeat",
+        "pid": 111,
+        "status": "RUNNING"
+      }
+    },
+    "start with a file cut off in the middle": {
+      "file_after": {
+        "boot_id": "boot-B",
+        "boot_time_str": "15 Jan 2027 13:30:00 IST",
+        "boot_wall_time": 1800000000.0,
+        "host_boot_ts": 1799999700.0,
+        "last_heartbeat": 1800000000.0,
+        "last_heartbeat_str": "15 Jan 2027 13:30:00 IST",
+        "pid": 4242,
+        "status": "RUNNING"
+      },
+      "handed_to_the_audit": {},
+      "kept_for_the_boot_report": {}
+    },
+    "start with an empty file": {
+      "file_after": {
+        "boot_id": "boot-B",
+        "boot_time_str": "15 Jan 2027 13:30:00 IST",
+        "boot_wall_time": 1800000000.0,
+        "host_boot_ts": 1799999700.0,
+        "last_heartbeat": 1800000000.0,
+        "last_heartbeat_str": "15 Jan 2027 13:30:00 IST",
+        "pid": 4242,
+        "status": "RUNNING"
+      },
+      "handed_to_the_audit": {},
+      "kept_for_the_boot_report": {}
+    },
+    "start with no file": {
+      "file_after": {
+        "boot_id": "boot-B",
+        "boot_time_str": "15 Jan 2027 13:30:00 IST",
+        "boot_wall_time": 1800000000.0,
+        "host_boot_ts": 1799999700.0,
+        "last_heartbeat": 1800000000.0,
+        "last_heartbeat_str": "15 Jan 2027 13:30:00 IST",
+        "pid": 4242,
+        "status": "RUNNING"
+      },
+      "handed_to_the_audit": {},
+      "kept_for_the_boot_report": {}
+    }
+  }
+}

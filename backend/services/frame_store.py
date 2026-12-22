@@ -12,7 +12,6 @@ import threading
 import time
 from typing import Optional, Tuple, Set
 
-import cv2
 import numpy as np
 
 from backend.core.config import DEFAULT_FRAME_WIDTH, DEFAULT_JPEG_QUALITY, INGEST_FPS, FRAME_HISTORY_SEC
@@ -66,6 +65,7 @@ class FrameStore:
         Thread-safe blocking wait for next camera frame sequence.
         Returns (seq, jpeg_bytes) immediately if new frame is ready, or waits up to timeout seconds.
         """
+        import cv2      # loaded on first use, so importing this module stays light
         mw = max_w if max_w is not None else 1280
         q = quality if quality is not None else 78
 
@@ -167,6 +167,7 @@ class FrameStore:
         quality: Optional[int] = None,
     ) -> Optional[Tuple[float, bytes]]:
         """Returns (timestamp, jpeg_bytes) of the latest frame, with memoized cache."""
+        import cv2      # loaded on first use, so importing this module stays light
         mw = max_w if max_w is not None else 1280
         q = quality if quality is not None else 78
 
@@ -351,6 +352,7 @@ class FrameStore:
         quality: Optional[int] = None,
         cam_name: Optional[str] = None,
     ) -> str:
+        import cv2      # loaded on first use, so importing this module stays light
         try:
             mw = max_w if max_w is not None else self.max_w
             q = quality if quality is not None else self.jpeg_quality

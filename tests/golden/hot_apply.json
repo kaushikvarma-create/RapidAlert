@@ -1,0 +1,233 @@
+{
+  "about": "What backend/main.py applies to the running system when a setting changes: once for a changed config/system.json on disk (file_watch), once for the settings API (api). Read from the source with ast; the two lists differ, see only_in_one_path.",
+  "file_watch": {
+    "function": "_config_sync_loop",
+    "after": "cfg = config_manager.load()",
+    "applies": [
+      {
+        "applies_to": "scene_trigger.set_default_threshold()",
+        "how": "call",
+        "from": [
+          "cfg.default_threshold"
+        ],
+        "when_sent": "always",
+        "statement": "scene_trigger.set_default_threshold(cfg.default_threshold)"
+      },
+      {
+        "applies_to": "scene_trigger.set_thresholds()",
+        "how": "call",
+        "from": [
+          "cfg.dino_major_threshold",
+          "cfg.dino_minor_threshold"
+        ],
+        "when_sent": "always",
+        "statement": "scene_trigger.set_thresholds(cfg.dino_major_threshold, cfg.dino_minor_threshold)"
+      },
+      {
+        "applies_to": "scheduler.default_heartbeat_sec",
+        "how": "assignment",
+        "from": [
+          "cfg.default_heartbeat_sec"
+        ],
+        "when_sent": "always",
+        "statement": "scheduler.default_heartbeat_sec = cfg.default_heartbeat_sec"
+      },
+      {
+        "applies_to": "scene_trigger.event_cooldown",
+        "how": "assignment",
+        "from": [
+          "cfg.event_cooldown"
+        ],
+        "when_sent": "always",
+        "statement": "scene_trigger.event_cooldown = cfg.event_cooldown"
+      },
+      {
+        "applies_to": "scene_trigger.semantic_interval",
+        "how": "assignment",
+        "from": [
+          "cfg.semantic_interval"
+        ],
+        "when_sent": "always",
+        "statement": "scene_trigger.semantic_interval = cfg.semantic_interval"
+      },
+      {
+        "applies_to": "scheduler.followup_interval_sec",
+        "how": "assignment",
+        "from": [
+          "cfg.followup_interval_sec"
+        ],
+        "when_sent": "always",
+        "statement": "scheduler.followup_interval_sec = cfg.followup_interval_sec"
+      },
+      {
+        "applies_to": "scheduler.persistent_followup",
+        "how": "assignment",
+        "from": [
+          "cfg.persistent_followup"
+        ],
+        "when_sent": "always",
+        "statement": "scheduler.persistent_followup = cfg.persistent_followup"
+      }
+    ],
+    "then_calls": [
+      "print",
+      "ws_manager.broadcast"
+    ]
+  },
+  "api": {
+    "function": "api_update_system_config",
+    "after": "cfg = config_manager.update(updates)",
+    "applies": [
+      {
+        "applies_to": "scene_trigger.set_thresholds()",
+        "how": "call",
+        "from": [
+          "cfg.dino_major_threshold",
+          "cfg.dino_minor_threshold"
+        ],
+        "when_sent": [
+          "dino_major_threshold",
+          "dino_minor_threshold"
+        ],
+        "condition": "'dino_major_threshold' in updates or 'dino_minor_threshold' in updates",
+        "statement": "scene_trigger.set_thresholds(float(cfg.dino_major_threshold), float(cfg.dino_minor_threshold))"
+      },
+      {
+        "applies_to": "scene_trigger.set_default_threshold()",
+        "how": "call",
+        "from": [
+          "cfg.default_threshold"
+        ],
+        "when_sent": [
+          "default_threshold",
+          "scene_threshold"
+        ],
+        "condition": "'default_threshold' in updates or 'scene_threshold' in updates",
+        "statement": "scene_trigger.set_default_threshold(cfg.default_threshold)"
+      },
+      {
+        "applies_to": "scheduler.default_heartbeat_sec",
+        "how": "assignment",
+        "from": [
+          "cfg.default_heartbeat_sec"
+        ],
+        "when_sent": [
+          "default_heartbeat_sec"
+        ],
+        "condition": "'default_heartbeat_sec' in updates",
+        "statement": "scheduler.default_heartbeat_sec = float(cfg.default_heartbeat_sec)"
+      },
+      {
+        "applies_to": "scene_trigger.event_cooldown",
+        "how": "assignment",
+        "from": [
+          "cfg.event_cooldown"
+        ],
+        "when_sent": [
+          "event_cooldown"
+        ],
+        "condition": "'event_cooldown' in updates",
+        "statement": "scene_trigger.event_cooldown = float(cfg.event_cooldown)"
+      },
+      {
+        "applies_to": "scene_trigger.semantic_interval",
+        "how": "assignment",
+        "from": [
+          "cfg.semantic_interval"
+        ],
+        "when_sent": [
+          "semantic_interval"
+        ],
+        "condition": "'semantic_interval' in updates",
+        "statement": "scene_trigger.semantic_interval = float(cfg.semantic_interval)"
+      },
+      {
+        "applies_to": "scheduler.followup_interval_sec",
+        "how": "assignment",
+        "from": [
+          "cfg.followup_interval_sec"
+        ],
+        "when_sent": [
+          "followup_interval_sec"
+        ],
+        "condition": "'followup_interval_sec' in updates",
+        "statement": "scheduler.followup_interval_sec = float(cfg.followup_interval_sec)"
+      },
+      {
+        "applies_to": "scheduler.persistent_followup",
+        "how": "assignment",
+        "from": [
+          "cfg.persistent_followup"
+        ],
+        "when_sent": [
+          "persistent_followup"
+        ],
+        "condition": "'persistent_followup' in updates",
+        "statement": "scheduler.persistent_followup = bool(cfg.persistent_followup)"
+      },
+      {
+        "applies_to": "scheduler.clip_retention_hours",
+        "how": "assignment",
+        "from": [
+          "cfg.clip_retention_hours"
+        ],
+        "when_sent": [
+          "clip_retention_hours"
+        ],
+        "condition": "'clip_retention_hours' in updates",
+        "statement": "scheduler.clip_retention_hours = float(cfg.clip_retention_hours)"
+      },
+      {
+        "applies_to": "scheduler.clip_rolling_buffer_enabled",
+        "how": "assignment",
+        "from": [
+          "cfg.clip_rolling_buffer_enabled"
+        ],
+        "when_sent": [
+          "clip_rolling_buffer_enabled"
+        ],
+        "condition": "'clip_rolling_buffer_enabled' in updates",
+        "statement": "scheduler.clip_rolling_buffer_enabled = bool(cfg.clip_rolling_buffer_enabled)"
+      },
+      {
+        "applies_to": "alert_engine.clip_recorder.enabled",
+        "how": "assignment",
+        "from": [
+          "cfg.clip_recording_enabled"
+        ],
+        "when_sent": [
+          "clip_recording_enabled"
+        ],
+        "condition": "'clip_recording_enabled' in updates",
+        "inner_condition": "hasattr(alert_engine, 'clip_recorder') and alert_engine.clip_recorder",
+        "statement": "alert_engine.clip_recorder.enabled = bool(cfg.clip_recording_enabled)"
+      },
+      {
+        "applies_to": "network_service.update_config()",
+        "how": "awaited call",
+        "from": [
+          "net_u.get('hotspot_ssid')",
+          "net_u.get('hotspot_password')",
+          "net_u.get('hotspot_mode')"
+        ],
+        "when_sent": [
+          "network"
+        ],
+        "condition": "'network' in updates and isinstance(updates['network'], dict)",
+        "statement": "await network_service.update_config(hotspot_ssid=net_u.get('hotspot_ssid'), hotspot_password=net_u.get('hotspot_password'), hotspot_mode=net_u.get('hotspot_mode'))"
+      }
+    ],
+    "then_calls": [
+      "ws_manager.broadcast"
+    ]
+  },
+  "only_in_one_path": {
+    "api_only": [
+      "scheduler.clip_retention_hours",
+      "scheduler.clip_rolling_buffer_enabled",
+      "alert_engine.clip_recorder.enabled",
+      "network_service.update_config()"
+    ],
+    "file_watch_only": []
+  }
+}

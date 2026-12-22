@@ -10,7 +10,6 @@ import time
 import subprocess
 from typing import Optional, Tuple
 import numpy as np
-import cv2
 
 from backend.core.config import DEFAULT_FRAME_WIDTH, DEFAULT_FRAME_HEIGHT, INGEST_FPS
 from backend.core.error_tracker import error_tracker
@@ -38,15 +37,13 @@ def _ensure_mig_device_configured() -> None:
         if not current:
             # Check if backend_mig_uuid from system.json is active
             try:
-                import json
-                from backend.core.config import SYSTEM_CONFIG_PATH
-                if SYSTEM_CONFIG_PATH.exists():
-                    cfg = json.loads(SYSTEM_CONFIG_PATH.read_text(encoding="utf-8"))
-                    cfg_uuid = cfg.get("backend_mig_uuid")
-                    if cfg_uuid and any(cfg_uuid in line for line in valid_devices):
-                        os.environ["CUDA_VISIBLE_DEVICES"] = cfg_uuid
-                        print(f"[NvidiaIngest] 🎯 Auto-configured CUDA_VISIBLE_DEVICES={cfg_uuid} from system config for NVDEC decoding")
-                        return
+                from backend.core.settings import store as settings_store
+                cfg = settings_store.read_fresh()     # {} for a missing file, the last good copy for a bad one
+                cfg_uuid = cfg.get("backend_mig_uuid")
+                if cfg_uuid and any(cfg_uuid in line for line in valid_devices):
+                    os.environ["CUDA_VISIBLE_DEVICES"] = cfg_uuid
+                    print(f"[NvidiaIngest] 🎯 Auto-configured CUDA_VISIBLE_DEVICES={cfg_uuid} from system config for NVDEC decoding")
+                    return
             except Exception:
                 pass
 
@@ -183,6 +180,7 @@ class NvidiaStreamCapture:
         return self._opened and self._pipeline is not None
 
     def read(self, timeout_sec: float = 1.0) -> Tuple[bool, Optional[np.ndarray]]:
+        import cv2      # loaded on first use, so importing this module stays light
         if not self.isOpened():
             return False, None
 

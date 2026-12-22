@@ -5,6 +5,10 @@
 # ═══════════════════════════════════════════════════════════════════
 set -euo pipefail
 
+# Refuse to run from any checkout other than the one the service runs from (see scripts/tree_guard.sh).
+RAPIDALERT_TREE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$RAPIDALERT_TREE/scripts/tree_guard.sh"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 

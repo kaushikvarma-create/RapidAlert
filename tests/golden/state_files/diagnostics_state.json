@@ -1,0 +1,205 @@
+{
+  "about": "Diagnostics: diagnostics_state.json and the boot report. The machine booted 300 s before the frozen clock (1800000000); this boot is boot-B; zone IST-5:30.",
+  "once_per_boot": [
+    {
+      "case": "no file",
+      "file_after": {
+        "boot_report_for": "boot-B"
+      },
+      "file_before": null,
+      "mails": [
+        {
+          "cooldown_sec": 0.0,
+          "event_type": "DIAG_BOOT_REPORT",
+          "recipients": [
+            "synthetic diagnostic recipient"
+          ],
+          "severity": "INFO",
+          "title": "Thor started: everything is up"
+        }
+      ]
+    },
+    {
+      "case": "report already sent for this boot",
+      "file_after": {
+        "boot_report_for": "boot-B"
+      },
+      "file_before": {
+        "boot_report_for": "boot-B"
+      },
+      "mails": []
+    },
+    {
+      "case": "report sent for an earlier boot",
+      "file_after": {
+        "boot_report_for": "boot-B"
+      },
+      "file_before": {
+        "boot_report_for": "boot-A"
+      },
+      "mails": [
+        {
+          "cooldown_sec": 0.0,
+          "event_type": "DIAG_BOOT_REPORT",
+          "recipients": [
+            "synthetic diagnostic recipient"
+          ],
+          "severity": "INFO",
+          "title": "Thor started: everything is up"
+        }
+      ]
+    },
+    {
+      "case": "earlier boot, with a key this code does not know",
+      "file_after": {
+        "boot_report_for": "boot-B",
+        "key_of_another_build": 7
+      },
+      "file_before": {
+        "boot_report_for": "boot-A",
+        "key_of_another_build": 7
+      },
+      "mails": [
+        {
+          "cooldown_sec": 0.0,
+          "event_type": "DIAG_BOOT_REPORT",
+          "recipients": [
+            "synthetic diagnostic recipient"
+          ],
+          "severity": "INFO",
+          "title": "Thor started: everything is up"
+        }
+      ]
+    },
+    {
+      "case": "a file cut off in the middle",
+      "file_after": {
+        "boot_report_for": "boot-B"
+      },
+      "file_before": {
+        "not JSON": "{\"boot_report_for\": \"bo"
+      },
+      "mails": [
+        {
+          "cooldown_sec": 0.0,
+          "event_type": "DIAG_BOOT_REPORT",
+          "recipients": [
+            "synthetic diagnostic recipient"
+          ],
+          "severity": "INFO",
+          "title": "Thor started: everything is up"
+        }
+      ]
+    },
+    {
+      "case": "no file, clock not yet set",
+      "file_after": null,
+      "file_before": null,
+      "mails": []
+    },
+    {
+      "case": "no file, RapidAlert started 10 s ago",
+      "file_after": null,
+      "file_before": null,
+      "mails": []
+    },
+    {
+      "case": "no file, RapidAlert started 320 s ago: just before the 330 s",
+      "file_after": null,
+      "file_before": null,
+      "mails": []
+    },
+    {
+      "case": "no file, RapidAlert started 340 s ago: just after the 330 s",
+      "file_after": {
+        "boot_report_for": "boot-B"
+      },
+      "file_before": null,
+      "mails": [
+        {
+          "cooldown_sec": 0.0,
+          "event_type": "DIAG_BOOT_REPORT",
+          "recipients": [
+            "synthetic diagnostic recipient"
+          ],
+          "severity": "INFO",
+          "title": "Thor started: everything is up"
+        }
+      ]
+    }
+  ],
+  "previous_run_wording": [
+    {
+      "black_box_end": null,
+      "case": "previous file said RUNNING",
+      "previous_file": {
+        "boot_id": "boot-A",
+        "boot_time_str": "text of the start time",
+        "boot_wall_time": 1799991000.0,
+        "host_boot_ts": 1799990000.0,
+        "last_heartbeat": 1799996300.0,
+        "last_heartbeat_str": "text of the last heartbeat",
+        "pid": 111,
+        "status": "RUNNING"
+      },
+      "report_says": {
+        "Last sign of life before that": "15 Jan 2027 12:28:20",
+        "Machine started": "15 Jan 2027 13:25:00",
+        "Previous run ended": "ABRUPTLY: no shutdown was recorded (power lost or the board switched itself off)",
+        "Time it was off": "56 min 40 s"
+      }
+    },
+    {
+      "black_box_end": {
+        "last_sample": {
+          "t": 1799999600.0
+        }
+      },
+      "case": "previous file said RUNNING, black box has a later sample",
+      "previous_file": {
+        "boot_id": "boot-A",
+        "boot_time_str": "text of the start time",
+        "boot_wall_time": 1799991000.0,
+        "host_boot_ts": 1799990000.0,
+        "last_heartbeat": 1799996300.0,
+        "last_heartbeat_str": "text of the last heartbeat",
+        "pid": 111,
+        "status": "RUNNING"
+      },
+      "report_says": {
+        "Last sign of life before that": "15 Jan 2027 13:23:20",
+        "Machine started": "15 Jan 2027 13:25:00",
+        "Previous run ended": "ABRUPTLY: no shutdown was recorded (power lost or the board switched itself off)",
+        "Time it was off": "1 min 40 s"
+      }
+    },
+    {
+      "black_box_end": null,
+      "case": "previous file said CLEAN_SHUTDOWN",
+      "previous_file": {
+        "pid": 111,
+        "reason": "synthetic reason",
+        "shutdown_at": 1799999940.0,
+        "shutdown_at_str": "text of the shutdown time",
+        "status": "CLEAN_SHUTDOWN"
+      },
+      "report_says": {
+        "Last sign of life before that": "unknown",
+        "Machine started": "15 Jan 2027 13:25:00",
+        "Previous run ended": "cleanly (restart or shutdown was requested)",
+        "Time it was off": "unknown"
+      }
+    },
+    {
+      "black_box_end": null,
+      "case": "there was no previous file",
+      "previous_file": {},
+      "report_says": {
+        "Last sign of life before that": "unknown",
+        "Machine started": "15 Jan 2027 13:25:00",
+        "Previous run ended": "ABRUPTLY: no shutdown was recorded (power lost or the board switched itself off)",
+        "Time it was off": "unknown"
+      }
+    }
+  ]
+}

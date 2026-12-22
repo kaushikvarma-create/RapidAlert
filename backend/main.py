@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import faulthandler
 import json
 import os
 import sys
@@ -32,24 +31,28 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+# Stop here, before any service is built, when another backend already runs or a test run imports this
+# module: building the services opens every camera stream (see backend/app/guard.py).
+from backend.app.guard import ensure_single_instance
+ensure_single_instance()
+
 # ── Path setup ─────────────────────────────────────────────────────
-# Ensure both backend root and rapidalert root are in python path
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(Path(__file__).parent))
-sys.path.insert(0, str(ROOT))
+# Ensure both backend root and rapidalert root are in python path; the folders come from the
+# resolver (backend/core/paths.py, re-exported by config). The runtime folders are made here, now
+# that this is the only backend: importing a module no longer makes them.
+from backend.core.config import paths
+sys.path.insert(0, str(paths.backend_dir()))
+sys.path.insert(0, str(paths.code_root()))
+paths.ensure_runtime_dirs()
 
 # Centralized configuration & error tracking
 from backend.core.config import (
     atomic_write_json,
     CONFIG_DIR,
-    DATA_DIR,
     FRONTEND_DIR,
-    LOGS_DIR,
-    DATABASE_PATH,
     CLIPS_DIR,
     SYSTEM_CONFIG_PATH,
     CAMERAS_CONFIG_PATH,
-    PROMPTS_CONFIG_PATH,
     DEFAULT_DASHBOARD_PORT,
     PREVIEW_FRAME_WIDTH,
     PREVIEW_JPEG_QUALITY,
@@ -60,13 +63,15 @@ from backend.core.config import (
     config_manager,
 )
 from backend.core.error_tracker import error_tracker
+error_tracker.init()        # log handlers, folders and the error_logs table, as importing the package did before
+from backend.core import env as env_file
+from backend.core.config import load_scanner_config
 
 # Schemas (Request and Response models)
 from backend.schemas.requests import (
     CameraBody,
     SystemConfigBody,
     PromptBody,
-    ScanBody,
     TestAlertBody,
     LoginBody,
     SetupAdminBody,
@@ -81,64 +86,22 @@ from backend.schemas.responses import (
     ErrorSummaryResponse,
 )
 
-# Services
-from backend.services.camera_manager import CameraManager
-from backend.services.frame_store import FrameStore
-from backend.services.vlm_client import VLMPool
-from backend.services.prompt_manager import PromptManager
-from backend.services.result_store import ResultStore
-from backend.services.alert_engine import AlertEngine
-from backend.services.scheduler import DeadlineScheduler
-from backend.services.ws_manager import WSManager
-from backend.services.storage import StorageManager
-from backend.services.auth_service import AuthService
-from backend.services.reporting_service import ReportingService
-from backend.services.rtsp_scanner import RTSPScanner
-from backend.services.metrics_monitor import metrics_loop
-from backend.services.scene_trigger import SceneTriggerEngine
-from backend.services.watchdog import SystemWatchdog
-from backend.services.watchdog_emailer import WatchdogEmailer
-from backend.services.whatsapp_notifier import whatsapp_notifier
+# Services (built in backend/app/container.py; the names below are used by the routes)
 from backend.services.clip_service import clip_service
-from backend.services.blackbox import blackbox, read_sample as blackbox_read_sample
-from backend.services.diagnostics import Diagnostics
-from backend.services.container_manager import container_manager
-from backend.services.mediamtx_service import mediamtx_service, get_safe_cam_slug
-from backend.services.network_service import NetworkService
+from backend.services.blackbox import read_sample as blackbox_read_sample
+from backend.services.mediamtx_service import get_safe_cam_slug
 from backend.core.shutdown_logger import log_system_event
+from backend.scanner import Login as ScanLogin, ScanService, ScannerDeps, build_router as build_scanner_router
+from backend.scanner.api import add_scanned_cameras, known_cameras as scanner_known_cameras
+from backend.app import lifecycle
+from backend.app.container import build_services
+from backend.app.lifecycle import PRODUCTION, ShutdownState
+from backend.app import readiness
 
 
 # ══════════════════════════════════════════════════════════════════
 #  Singletons Initialization & Security
 # ══════════════════════════════════════════════════════════════════
-
-sys_cfg = config_manager.get()
-
-frame_store = FrameStore(sys_cfg.frame_width, sys_cfg.jpeg_quality)
-camera_manager = CameraManager(CAMERAS_CONFIG_PATH, frame_store)
-vlm_pool = VLMPool([ep.model_dump() for ep in sys_cfg.vllm_endpoints])
-result_store = ResultStore()
-alert_engine = AlertEngine()
-ws_manager = WSManager()
-storage = StorageManager(DATABASE_PATH)
-auth_service = AuthService(DATABASE_PATH)
-reporting_service = ReportingService(DATABASE_PATH, SYSTEM_CONFIG_PATH, vlm_pool, frame_store)
-watchdog_emailer = WatchdogEmailer(
-    db_path=DATABASE_PATH,
-    config_path=SYSTEM_CONFIG_PATH,
-    camera_manager=camera_manager,
-    frame_store=frame_store,
-    vlm_pool=vlm_pool,
-)
-prompt_manager = PromptManager(
-    PROMPTS_CONFIG_PATH,
-    cameras_config_provider=camera_manager.get_config,
-)
-network_service = NetworkService(
-    config_manager=config_manager,
-    broadcaster=ws_manager.broadcast,
-    dashboard_port=sys_cfg.dashboard_port,
-)
 
 security = HTTPBearer(auto_error=False)
 
@@ -166,22 +129,24 @@ async def require_admin(
             headers={"WWW-Authenticate": "Bearer"},
         )
     return username
-scheduler = DeadlineScheduler(
-    camera_manager=camera_manager,
-    frame_store=frame_store,
-    vlm_pool=vlm_pool,
-    prompt_manager=prompt_manager,
-    result_store=result_store,
-    alert_engine=alert_engine,
-    initial_concurrency=sys_cfg.initial_concurrency,
-    max_concurrency=sys_cfg.max_concurrency,
-    broadcast_fn=ws_manager.broadcast,
-    storage=storage,
-    default_heartbeat_sec=sys_cfg.default_heartbeat_sec,
-)
-scheduler.incident_frames_max_sets = getattr(sys_cfg, "incident_frames_max_sets", 100000)
-scheduler.incident_frames_max_gb = getattr(sys_cfg, "incident_frames_max_gb", 11.5)
-alert_engine.set_broadcaster(ws_manager.broadcast)
+
+
+def _request_token(credentials: Optional[HTTPAuthorizationCredentials], request: Optional[Request]) -> Optional[str]:
+    """The session token of a request, found as require_admin finds it."""
+    if credentials:
+        return credentials.credentials
+    if request is not None and "authorization" in request.headers:
+        hdr = request.headers.get("authorization", "")
+        return hdr[7:] if hdr.startswith("Bearer ") else None
+    if request is not None and "x-admin-token" in request.headers:
+        return request.headers.get("x-admin-token")
+    return None
+
+
+def _is_admin(credentials: Optional[HTTPAuthorizationCredentials], request: Optional[Request]) -> bool:
+    """For an open route that shows more to a signed-in administrator; never refuses."""
+    token = _request_token(credentials, request)
+    return bool(token and auth_service.validate_session(token))
 
 
 def _diag_cameras_online() -> str:
@@ -202,6 +167,13 @@ CHECK_OVERDUE_FACTOR = 3.0        # a camera sending video is overdue after this
 CHECK_OVERDUE_MIN_EXTRA_SEC = 600.0   # ...and at least this long past one interval
 
 
+def _seconds_since_check(live: list, now: float) -> dict:
+    """Seconds since each camera's newest routine check. A camera never checked since the start counts
+    from the start (and the start itself is not a stall). Read by _app_state and GET /api/health/ready."""
+    last = scheduler._last_analyzed
+    return {c: now - max(last.get(c, 0.0), _APP_STARTED_MONO) for c in live}
+
+
 def _app_state() -> dict:
     """
     The application in a dozen numbers: cameras sending video, queue, model containers, and
@@ -215,9 +187,7 @@ def _app_state() -> dict:
     now = time.monotonic()
     intervals = scheduler._heartbeat_intervals()
     default_hb = float(scheduler.default_heartbeat_sec)
-    last = scheduler._last_analyzed
-    # A camera never checked since the start counts from the start (and the start itself is not a stall).
-    age = {c: now - max(last.get(c, 0.0), _APP_STARTED_MONO) for c in live}
+    age = _seconds_since_check(live, now)
     limit = {c: max(CHECK_OVERDUE_FACTOR * intervals.get(c, default_hb),
                     intervals.get(c, default_hb) + CHECK_OVERDUE_MIN_EXTRA_SEC) for c in live}
     overdue = sorted(c for c in live if age[c] > limit[c])
@@ -260,40 +230,36 @@ def _error_context() -> dict:
     return ctx
 
 
-diagnostics = Diagnostics(watchdog_emailer, cameras_online=_diag_cameras_online, shards_healthy=_diag_shards_healthy,
-                          app_state=_app_state, log_error=error_tracker.capture_error)
-alert_engine.set_notifier(whatsapp_notifier.notify)   # HIGH alerts to WhatsApp, if config/whatsapp.json enables it
-error_tracker.set_broadcaster(ws_manager.broadcast)
-error_tracker.set_watchdog_emailer(watchdog_emailer)
-error_tracker.set_context_provider(_error_context)
-
-scene_trigger = SceneTriggerEngine(
-    frame_store=frame_store,
-    camera_manager=camera_manager,
-    on_incident_callback=scheduler.queue_incident,
-    broadcast_fn=ws_manager.broadcast,
-    alert_engine=alert_engine,
-    model_name=sys_cfg.dinov2_model,
-    device="auto",
-    default_threshold=sys_cfg.scene_threshold,
-    major_threshold=sys_cfg.dino_major_threshold,
-    minor_threshold=sys_cfg.dino_minor_threshold,
-    semantic_interval=sys_cfg.semantic_interval,
-    event_cooldown=sys_cfg.event_cooldown,
+# The services: built in backend/app/container.py, still here at import, in the same order and with the same
+# arguments and back-wiring as when the block stood in this file. RAPIDALERT_PROFILE picks the profile
+# (default production; `selftest` is backend/app/profiles.py).
+services = build_services(
+    cameras_online=_diag_cameras_online,
+    shards_healthy=_diag_shards_healthy,
+    app_state=_app_state,
+    error_context=_error_context,
 )
+sys_cfg = services.sys_cfg
+frame_store = services.frame_store
+camera_manager = services.camera_manager
+vlm_pool = services.vlm_pool
+result_store = services.result_store
+alert_engine = services.alert_engine
+ws_manager = services.ws_manager
+storage = services.storage
+auth_service = services.auth_service
+reporting_service = services.reporting_service
+watchdog_emailer = services.watchdog_emailer
+prompt_manager = services.prompt_manager
+network_service = services.network_service
+scheduler = services.scheduler
+diagnostics = services.diagnostics
+scene_trigger = services.scene_trigger
+watchdog = services.watchdog
+blackbox = services.blackbox
+container_manager = services.container_manager
+mediamtx_service = services.mediamtx_service
 
-watchdog = SystemWatchdog(
-    camera_manager=camera_manager,
-    frame_store=frame_store,
-    vlm_pool=vlm_pool,
-    ws_manager=ws_manager,
-    storage=storage,
-    watchdog_emailer=watchdog_emailer,
-    container_mgr=container_manager,
-    interval_sec=15.0,
-    broadcast_fn=ws_manager.broadcast,
-    incident_state_path=DATA_DIR / "watchdog_incidents.json",
-)
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -301,172 +267,15 @@ watchdog = SystemWatchdog(
 # ══════════════════════════════════════════════════════════════════
 
 _bg_tasks = []
-_is_shutting_down = False
-_crash_file = None                 # kept open for the life of the process (faulthandler writes to it)
-CRASH_LOG_PATH = LOGS_DIR / "crash_tracebacks.log"
-_CRASH_MARK = "=== RapidAlert backend started"
-
-
-def _report_previous_native_crash() -> None:
-    """If the previous run left a dump in crash_tracebacks.log (it died below Python), log it as an error now."""
-    try:
-        with open(CRASH_LOG_PATH, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - 256 * 1024))
-            text = f.read().decode("utf-8", "replace")
-    except OSError:
-        return
-    head, mark, after = text.rpartition(_CRASH_MARK)
-    if not mark:
-        return
-    started_line, _, dump = after.partition("\n")
-    dump = dump.strip()
-    if not dump:
-        return
-    first = dump.splitlines()[0]
-    error_tracker.capture_error(
-        message=f"The previous run ({started_line.strip(' =')}) died below Python: {first}. "
-                f"Where each thread was: {' | '.join(l.strip() for l in dump.splitlines()[1:14])}"[:1800],
-        component="Process",
-        effect=f"The backend was killed by a fault in native code and was restarted; full dump in {CRASH_LOG_PATH}",
-        severity="ERROR",
-        error_type="NativeCrash",
-    )
-
-
-def _install_crash_logging() -> None:
-    """
-    Route failures that would otherwise only reach the console (or nowhere) into the error log:
-    the dashboard's error list, logs/errors.log, logs/errors.jsonl and the error_logs table.
-
-      - a background thread dying on an uncaught exception
-      - an asyncio task or callback failing with nobody awaiting it (a background loop that
-        stops silently is the "it just stopped and we don't know why" case)
-      - an exception nobody caught on the main thread, and one raised where Python cannot
-        raise it (inside a destructor or a garbage-collection callback)
-      - a crash below Python (segmentation fault, abort, bus error in a video or maths
-        library): no exception exists, so where every thread was is dumped to
-        logs/crash_tracebacks.log, and the next start logs it as an error
-    Unhandled errors inside API requests are covered by _unhandled_api_error below.
-    """
-    global _crash_file
-    try:
-        _report_previous_native_crash()
-        _crash_file = open(CRASH_LOG_PATH, "a", encoding="utf-8")
-        _crash_file.write(f"\n{_CRASH_MARK} {time.strftime('%Y-%m-%d %H:%M:%S')} pid {os.getpid()} ===\n")
-        _crash_file.flush()
-        faulthandler.enable(file=_crash_file, all_threads=True)
-    except Exception as e:
-        print(f"[CrashLog] ⚠️ native-crash dumps are not being recorded: {type(e).__name__}: {e}")
-
-    def _main_hook(exc_type, exc, tb):
-        if not issubclass(exc_type, (KeyboardInterrupt, SystemExit)):
-            try:
-                error_tracker.capture_exception(
-                    exc if exc is not None else exc_type(), component="Process",
-                    effect="An exception nobody caught reached the top of the main thread; the backend is going down",
-                    severity="ERROR",
-                )
-            except Exception:
-                pass
-        sys.__excepthook__(exc_type, exc, tb)
-
-    sys.excepthook = _main_hook
-
-    def _unraisable_hook(unraisable):
-        try:
-            if unraisable.exc_value is not None and not _is_shutting_down:
-                error_tracker.capture_exception(
-                    unraisable.exc_value, component="Process",
-                    effect=f"Exception where Python could not raise it ({unraisable.err_msg or 'in a destructor or callback'}: "
-                           f"{str(unraisable.object)[:120]}); it was ignored",
-                    severity="WARNING",
-                )
-        except Exception:
-            pass
-        sys.__unraisablehook__(unraisable)
-
-    sys.unraisablehook = _unraisable_hook
-
-    def _thread_hook(args):
-        if args.exc_type is SystemExit:
-            return
-        try:
-            error_tracker.capture_exception(
-                args.exc_value or args.exc_type(),
-                component="Thread",
-                effect=f"Background thread '{getattr(args.thread, 'name', '?')}' died on an uncaught exception",
-                severity="ERROR",
-            )
-        except Exception:
-            pass
-        threading.__excepthook__(args)
-
-    threading.excepthook = _thread_hook
-
-    def _loop_hook(loop, context):
-        exc = context.get("exception")
-        msg = context.get("message", "asyncio error")
-        if isinstance(exc, asyncio.CancelledError) or _is_shutting_down:
-            return
-        try:
-            task = context.get("task") or context.get("future")
-            name = task.get_name() if hasattr(task, "get_name") else ""
-            effect = f"Background task {name + ' ' if name else ''}failed with nobody handling it: {msg}"
-            if exc is not None:
-                error_tracker.capture_exception(exc, component="AsyncLoop", effect=effect, severity="ERROR")
-            else:
-                error_tracker.capture_error(message=msg, component="AsyncLoop", effect=effect, severity="WARNING")
-        except Exception:
-            pass
-        loop.default_exception_handler(context)
-
-    asyncio.get_running_loop().set_exception_handler(_loop_hook)
+shutdown_state = ShutdownState()     # the one shutdown flag (read by the crash hooks and the MJPEG loop)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _is_shutting_down
-    _is_shutting_down = False
-    # ── Startup ─────────────────────────────────────────────────
-    t_start = time.monotonic()
-    _install_crash_logging()
-    # Heat-and-power flight recorder: first thing, so even a start that dies early leaves readings.
-    blackbox.start()
-    # Audit prior crash / unexpected power outage state
-    watchdog_emailer.check_and_alert_prior_crash()
-    camera_manager.sync()
-    await vlm_pool.start()
-    await scheduler.start()
-    scene_trigger.start()
-    watchdog.start()
-    reporting_service.start()
-    diagnostics.start()          # machine status mails (boot report, AnyDesk, heat and supply)
-    mediamtx_service.start(camera_manager.get_config())
-    _bg_tasks.append(asyncio.create_task(prompt_manager.watch_loop()))
-    _bg_tasks.append(asyncio.create_task(_config_sync_loop()))
-    _bg_tasks.append(asyncio.create_task(metrics_loop(ws_manager.broadcast)))
-    await network_service.start_watchdog(interval_sec=10.0)
-    
-    port = config_manager.get().dashboard_port
-    print(f"\n[RapidAlert] ✅ Dashboard → http://localhost:{port}\n")
+    # The start and stop lists are in backend/app/lifecycle.py, written out in order.
+    t_start = await lifecycle.start_all(services, shutdown_state, _bg_tasks, _config_sync_loop)
     yield
-    # ── Shutdown ────────────────────────────────────────────────
-    _is_shutting_down = True
-    watchdog_emailer.mark_clean_shutdown(reason="Application Shutdown Triggered (Ctrl+C / SIGINT / SIGTERM)")
-    await ws_manager.close_all()
-    uptime = time.monotonic() - t_start
-    summary = watchdog.get_summary()
-    watchdog.stop()
-    reporting_service.stop()
-    mediamtx_service.stop()
-    network_service.stop_watchdog()
-    for task in _bg_tasks:
-        task.cancel()
-    scene_trigger.stop()
-    await scheduler.stop()
-    await vlm_pool.stop()
-    camera_manager.stop_all()
+    uptime, summary = await lifecycle.stop_all(services, shutdown_state, _bg_tasks, t_start)
 
     log_system_event(
         event_type="Shutdown",
@@ -551,11 +360,16 @@ async def _config_sync_loop() -> None:
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
+# The interactive API pages (/docs, /redoc, /openapi.json) answer without a login: off in production,
+# on in the selftest profile.
+_api_pages = {"docs_url": None, "redoc_url": None, "openapi_url": None} if services.profile == PRODUCTION else {}
+
 app = FastAPI(
     title="The Sentry — CLOVE HQ Site Intelligence",
     version="2.0.0",
     description="High-Speed Hybrid VLM Surveillance & Incident Detection Engine (Clove Technologies)",
     lifespan=lifespan,
+    **_api_pages,
 )
 
 @app.exception_handler(Exception)
@@ -593,10 +407,12 @@ class GracefulShutdownMiddleware:
         except (asyncio.CancelledError, GeneratorExit):
             pass
 
+# The dashboard is served by this app and calls it with relative URLs (same origin), which needs no
+# CORS permission. No other origin is allowed, and no browser credentials are shared with one.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=[],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -786,8 +602,11 @@ def api_auth_logout(request: Request, credentials: Optional[HTTPAuthorizationCre
 
 
 @app.post("/api/auth/change-password")
-def api_auth_change_password(body: ChangePasswordBody, admin_user: str = Depends(require_admin)):
-    ok, err = auth_service.change_password(admin_user, body.old_password, body.new_password)
+def api_auth_change_password(body: ChangePasswordBody, request: Request, admin_user: str = Depends(require_admin),
+                             credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)):
+    # The other sessions of this user end; the one that changed the password stays signed in.
+    ok, err = auth_service.change_password(admin_user, body.old_password, body.new_password,
+                                           keep_token=_request_token(credentials, request))
     if not ok:
         raise HTTPException(status_code=400, detail=err or "Failed to change password")
     return {"status": "ok", "message": "Password successfully updated"}
@@ -1060,7 +879,7 @@ async def api_camera_stream(request: Request, name: str, width: int = 640, quali
         _register_stream_start(name)
         last_seq = -1
         try:
-            while not _is_shutting_down:
+            while not shutdown_state.is_shutting_down:
                 if await request.is_disconnected():
                     break
                 frame_data = await asyncio.to_thread(frame_store.get_frame_since, name, last_seq, 0.5, width, quality)
@@ -1072,7 +891,7 @@ async def api_camera_stream(request: Request, name: str, width: int = 640, quali
                         b"Content-Type: image/jpeg\r\n\r\n" + jpeg_bytes + b"\r\n"
                     )
                 else:
-                    if _is_shutting_down or await request.is_disconnected():
+                    if shutdown_state.is_shutting_down or await request.is_disconnected():
                         break
                     await asyncio.sleep(0.02)
         except (asyncio.CancelledError, GeneratorExit):
@@ -1399,49 +1218,51 @@ async def api_errors_journal(limit: int = Query(100, ge=1, le=1000)):
 
 @app.get("/api/health/vlm")
 async def api_vlm_health():
-    return await vlm_pool.health_check()
+    # Open and read-only: the background loop's view. Asking the servers here set the health flags
+    # from one attempt, past the rule of the loop (unhealthy only when every attempt failed).
+    return vlm_pool.health_view()
 
 
 # ══════════════════════════════════════════════════════════════
 #  REST — RTSP / ONVIF Scanner
 # ══════════════════════════════════════════════════════════════
 
-_scan_lock = asyncio.Lock()
-_scan_running = False
+# The scan runs in the scanner's own thread (backend/scanner); the routes are in
+# backend/scanner/api.py. Here it is only joined to the rest: where the settings, the stored
+# logins and the camera list come from, and how a scanned camera becomes a camera of the system.
+
+def _scanner_logins() -> List[ScanLogin]:
+    return [ScanLogin(label, user, password) for label, user, password in env_file.camera_logins()]
 
 
-@app.get("/api/scanner/subnet")
-def api_scanner_subnet():
-    """Returns the auto-detected local /24 subnet."""
-    return {"subnet": RTSPScanner.local_subnet()}
+async def _scanner_add_cameras(requests: List[dict]) -> List[dict]:
+    """Adds scanned cameras the way /api/cameras does; the list is saved once and sent out once."""
+    outcomes, added = add_scanned_cameras(
+        requests,
+        camera_manager,
+        env_file.login_placeholder,
+        new_camera=lambda name, url: CameraBody(name=name, url=url).model_dump(),
+        name_key=get_safe_cam_slug,
+    )
+    if added:
+        _persist_cameras()
+        await ws_manager.broadcast({
+            "type": "cameras",
+            "data": camera_manager.get_config(),
+        })
+    return outcomes
 
 
-@app.post("/api/scanner/scan", dependencies=[Depends(require_admin)])
-async def api_scan(body: ScanBody):
-    """Run ONVIF WS-Discovery + TCP port 554 scan. May take 3-5 seconds."""
-    global _scan_running
-    subnet = None
-    if body.subnet and body.subnet.strip():
-        try:
-            subnet = RTSPScanner.normalize_subnet(body.subnet)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-    async with _scan_lock:
-        if _scan_running:
-            raise HTTPException(status_code=409, detail="Scan already running")
-        _scan_running = True
-    try:
-        creds = (body.username, body.password) if body.username else None
-        results = await RTSPScanner.full_scan(
-            subnet=subnet,
-            ws_timeout=body.ws_timeout,
-            port_timeout=body.port_timeout,
-            credentials=creds,
-        )
-        return {"found": results, "count": len(results)}
-    finally:
-        async with _scan_lock:
-            _scan_running = False
+scan_service = ScanService(
+    settings_provider=load_scanner_config,
+    logins_provider=_scanner_logins,
+    known_cameras_provider=lambda: scanner_known_cameras(camera_manager.get_config(), _scanner_logins()),
+    hotspot_interface_provider=lambda: network_service.wifi_interface,
+    # Names that give the same live-view address cannot both be cameras (see _scanner_add_cameras):
+    # with the same rule the scanner never suggests such a pair.
+    name_key=get_safe_cam_slug,
+)
+app.include_router(build_scanner_router(scan_service, require_admin, ScannerDeps(add_cameras=_scanner_add_cameras)))
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1476,7 +1297,7 @@ async def api_network_hotspot_config(body: NetworkConfigBody):
     )
 
 
-@app.get("/api/network/wifi/scan")
+@app.get("/api/network/wifi/scan", dependencies=[Depends(require_admin)])
 async def api_network_wifi_scan():
     """Scan for surrounding Wi-Fi access points."""
     networks = await network_service.scan_wifi()
@@ -1582,10 +1403,18 @@ async def api_restart_vlm_container(container_name: str, auth_user: dict = Depen
     return {"status": "ok" if success else "error", "message": msg, "restarted": success}
 
 
-@app.post("/api/vlm/probe")
+@app.post("/api/vlm/probe", dependencies=[Depends(require_admin)])
 @app.get("/api/vlm/health")
-async def probe_vlm_endpoints():
-    """Trigger manual ping, health check and latency probe on all vLLM shards."""
+async def probe_vlm_endpoints(request: Request):
+    """POST /api/vlm/probe (admin): ping, health check and latency probe on all vLLM shards; sets
+    their health flags. GET /api/vlm/health (open): the same answer from the background loop's
+    flags, without asking the servers and without changing a flag."""
+    if request.method != "POST":
+        probe_results = vlm_pool.probe_view()
+        return {
+            "health": {r["url"]: r["healthy"] for r in probe_results},
+            "probe": probe_results,
+        }
     probe_results = await vlm_pool.probe()
     return {
         "health": {r["url"]: r["healthy"] for r in probe_results},
@@ -1619,8 +1448,8 @@ def api_get_report_pdf(report_id: int):
     if not row or not row["pdf_path"]:
         raise HTTPException(status_code=404, detail="Report record not found")
     
-    pdf_p = Path(row["pdf_path"])
-    if not pdf_p.exists():
+    pdf_p = paths.resolve_stored(row["pdf_path"])      # also finds a PDF that moved with the data folder
+    if pdf_p is None:
         raise HTTPException(status_code=404, detail="Report PDF file not found on disk")
     
     return FileResponse(
@@ -1631,7 +1460,7 @@ def api_get_report_pdf(report_id: int):
     )
 
 
-@app.post("/api/reports/generate")
+@app.post("/api/reports/generate", dependencies=[Depends(require_admin)])
 async def api_generate_report(body: GenerateReportBody = Body(...)):
     """Trigger on-demand shift report generation and email dispatch."""
     loop = asyncio.get_running_loop()
@@ -1650,8 +1479,9 @@ async def api_generate_report(body: GenerateReportBody = Body(...)):
 
 
 @app.get("/api/reports/stats")
-def api_get_reporting_stats():
-    """Returns reporting schedule status, buffer capacity, recipients, and next scheduled runs."""
+def api_get_reporting_stats(request: Request, credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)):
+    """Returns reporting schedule status, buffer capacity, recipients, and next scheduled runs.
+    The mail addresses (recipients, sender) only to a signed-in administrator."""
     # Reports go out at every 6-hour slot (see ReportingService._due_reports).
     now = datetime.now()
     next_run = (now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=6 - now.hour % 6))
@@ -1660,7 +1490,7 @@ def api_get_reporting_stats():
     sys_cfg = config_manager.get()
     buf_stats = reporting_service.get_buffer_stats()
 
-    return {
+    answer = {
         "enabled": getattr(sys_cfg, "reporting_enabled", True),
         "schedule_hours": [0, 6, 12, 18],
         "next_scheduled_run": next_run.strftime("%b %d, %Y %H:%M:%S IST"),
@@ -1673,6 +1503,10 @@ def api_get_reporting_stats():
         "disk_usage_mb": buf_stats.get("disk_usage_mb", 0.0),
         "average_pdf_kb": buf_stats.get("average_pdf_kb", 0.0),
     }
+    if not _is_admin(credentials, request):
+        answer.pop("recipients")
+        answer.pop("sender_email")
+    return answer
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1680,19 +1514,22 @@ def api_get_reporting_stats():
 # ══════════════════════════════════════════════════════════════
 
 @app.get("/api/watchdog/status")
-def api_get_watchdog_status():
-    """Returns real-time health watchdog telemetry and 24h health snapshot."""
+def api_get_watchdog_status(request: Request, credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)):
+    """Returns real-time health watchdog telemetry and 24h health snapshot. The mail recipients only
+    to a signed-in administrator."""
     summary = watchdog.get_summary()
     daily_snapshot = watchdog_emailer.compile_daily_health_summary()
     sys_cfg = config_manager.get()
-    return {
+    answer = {
         "watchdog": summary,
         "daily_snapshot": daily_snapshot,
         "watchdog_alerts_enabled": getattr(sys_cfg, "watchdog_alerts_enabled", True),
         "daily_digest_enabled": getattr(sys_cfg, "daily_digest_enabled", True),
         "daily_digest_hour": getattr(sys_cfg, "daily_digest_hour", 8),
-        "recipients": watchdog_emailer._get_recipients(),
     }
+    if _is_admin(credentials, request):
+        answer["recipients"] = watchdog_emailer._get_recipients()
+    return answer
 
 
 @app.post("/api/watchdog/test-alert", dependencies=[Depends(require_admin)])
@@ -1721,7 +1558,7 @@ def api_send_daily_digest():
     return {"status": "ok", "dispatched": success, "message": "24-Hour System Health Digest compilation and email queued."}
 
 
-@app.post("/api/watchdog/sweep-processes")
+@app.post("/api/watchdog/sweep-processes", dependencies=[Depends(require_admin)])
 def api_sweep_processes():
     """Forces an immediate process table sanitation sweep to terminate stale or rogue processes."""
     cleaned = watchdog.audit_and_sanitize_processes(startup=False)
@@ -1742,6 +1579,32 @@ async def api_audit_containers():
         "container_watchdog": container_manager.get_stats(),
     }
 
+
+
+# ══════════════════════════════════════════════════════════════
+#  Version and readiness (read-only, open; backend/app/readiness.py)
+# ══════════════════════════════════════════════════════════════
+
+def _version_info() -> dict:
+    return readiness.version_info(getattr(config_manager.get(), "config_version", None),
+                                  readiness.read_schema_version(paths.database_path()), services.profile)
+
+
+@app.get("/api/version")
+async def api_version():
+    """Version of the code, of the settings file and of the database. Reads, never writes."""
+    return _version_info()
+
+
+@app.get("/api/health/ready")
+async def api_health_ready():
+    """Readiness for the status command, doctor and the installer: cameras sending video, model servers
+    healthy by the background loop's last check, newest routine check. Asks no model server, does not
+    sync the camera list (no get_config()), writes nothing. 503 while not ready."""
+    from fastapi.responses import JSONResponse
+    state = readiness.ready_state(camera_manager=camera_manager, frame_store=frame_store, vlm_pool=vlm_pool,
+                                  seconds_since_check=_seconds_since_check, version=_version_info())
+    return JSONResponse(state, status_code=200 if state["ready"] else 503)
 
 
 _index_html_cache: tuple[float, bytes] = (0.0, b"")
@@ -1778,12 +1641,21 @@ class FastStaticFiles(StaticFiles):
     Completely eliminates anyio.to_thread threadpool bottlenecks,
     serving assets in sub-millisecond time even under heavy multi-camera streaming.
     """
+    # The in-memory copies are bounded: a file larger than CACHE_MAX_FILE_BYTES is read each time and
+    # never kept, at most CACHE_MAX_ENTRIES files are kept (the oldest kept goes first), and a file is
+    # kept under its resolved place in the folder, so different spellings of one path share one copy.
+    CACHE_MAX_ENTRIES = 256
+    CACHE_MAX_FILE_BYTES = 8 * 1024 * 1024
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._cache: dict[str, tuple[float, bytes, str]] = {}
 
     async def get_response(self, path: str, scope: Scope) -> Response:
         import mimetypes
+        from starlette.exceptions import HTTPException as StarletteHTTPException
+        if scope["method"] not in ("GET", "HEAD"):           # as StaticFiles itself answers
+            raise StarletteHTTPException(status_code=405)
         clean_path = path.strip("/") if path else "index.html"
         if not clean_path or clean_path == ".":
             clean_path = "index.html"
@@ -1797,14 +1669,19 @@ class FastStaticFiles(StaticFiles):
 
         try:
             mtime = os.path.getmtime(file_path)
-            cached = self._cache.get(clean_path)
+            key = file_path.relative_to(base).as_posix()
+            cached = self._cache.get(key)
             if cached is not None and cached[0] == mtime:
                 content, media_type = cached[1], cached[2]
             else:
                 content = file_path.read_bytes()
                 media_type, _ = mimetypes.guess_type(str(file_path))
                 media_type = media_type or "application/octet-stream"
-                self._cache[clean_path] = (mtime, content, media_type)
+                self._cache.pop(key, None)
+                if len(content) <= self.CACHE_MAX_FILE_BYTES:
+                    while len(self._cache) >= self.CACHE_MAX_ENTRIES:
+                        self._cache.pop(next(iter(self._cache)))
+                    self._cache[key] = (mtime, content, media_type)
 
             headers = {}
             if clean_path.endswith(".html"):

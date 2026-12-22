@@ -1,0 +1,846 @@
+{
+  "about": "ServiceRequestNotifier: service_requests_pending.json. In 'resend_pass' the entry under test is 'one' (camera CAM_ONE); the entry 'next' behind it is always taken (200) and shows whether the pass went on.",
+  "entry": {
+    "alert_given": {
+      "activity": "ACTIVE",
+      "cam": "CAM_ONE",
+      "clip_path": "/clips/x.mp4",
+      "cycle": 1,
+      "event_id": "one",
+      "id": "one",
+      "incident_id": "INC-one",
+      "is_followup": false,
+      "labels": [
+        "t 0.0s"
+      ],
+      "observation": "synthetic observation",
+      "parent_id": null,
+      "pictures": [
+        {
+          "b64": "c3ludGhldGlj",
+          "label": "t 0.0s"
+        }
+      ],
+      "safety": "DANGER",
+      "second_check": "synthetic second check",
+      "severity": "HIGH",
+      "thumbnail_b64": "c3ludGhldGlj",
+      "thumbnails_b64": [
+        "c3ludGhldGlj"
+      ],
+      "timestamp": "2027-01-15 13:30:00",
+      "trigger_mode": "TRIGGER",
+      "ts": 1800000000.0
+    },
+    "beside": "service_requests.jsonl",
+    "file_name": "service_requests_pending.json",
+    "kept_before_sending": [
+      {
+        "alert": {
+          "cam": "CAM_ONE",
+          "event_id": "one",
+          "id": "one",
+          "incident_id": "INC-one",
+          "observation": "synthetic observation",
+          "pictures": [
+            {
+              "b64": "c3ludGhldGlj",
+              "label": "t 0.0s"
+            }
+          ],
+          "second_check": "synthetic second check",
+          "severity": "HIGH",
+          "thumbnail_b64": "c3ludGhldGlj",
+          "timestamp": "2027-01-15 13:30:00",
+          "ts": 1800000000.0
+        },
+        "clip_path": null,
+        "going_out": false,
+        "until": 1800086400.0
+      }
+    ],
+    "kept_while_going_out": [
+      {
+        "alert": {
+          "cam": "CAM_ONE",
+          "event_id": "one",
+          "id": "one",
+          "incident_id": "INC-one",
+          "observation": "synthetic observation",
+          "pictures": [
+            {
+              "b64": "c3ludGhldGlj",
+              "label": "t 0.0s"
+            }
+          ],
+          "second_check": "synthetic second check",
+          "severity": "HIGH",
+          "thumbnail_b64": "c3ludGhldGlj",
+          "timestamp": "2027-01-15 13:30:00",
+          "ts": 1800000000.0
+        },
+        "clip_path": "<folder>/clip.mp4",
+        "going_out": true,
+        "until": 1800086400.0
+      }
+    ],
+    "order_after_a_second_alert": [
+      "one",
+      "two"
+    ],
+    "read_from": {
+      "a file cut off in the middle": [],
+      "a list with things that are not entries": [
+        "one"
+      ],
+      "an empty file": [],
+      "an object instead of a list": [],
+      "no file": []
+    },
+    "resend_hours": 24
+  },
+  "other_passes": {
+    "entry past its resend hours": {
+      "asked_the_list_about": [],
+      "counted_as_raised": 1,
+      "kept_after": {},
+      "posted": [
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": [
+        "the system did not take it in 24 hours; given up"
+      ]
+    },
+    "entry that is being sent or waits for its second look": {
+      "asked_the_list_about": [],
+      "counted_as_raised": 1,
+      "kept_after": {
+        "one": {}
+      },
+      "posted": [
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": []
+    },
+    "entry without an until": {
+      "asked_the_list_about": [],
+      "counted_as_raised": 1,
+      "kept_after": {},
+      "posted": [
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": [
+        "the system did not take it in 24 hours; given up"
+      ]
+    },
+    "things in the file that are not entries": {
+      "asked_the_list_about": [],
+      "counted_as_raised": 1,
+      "kept_after": {},
+      "posted": [
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": []
+    }
+  },
+  "resend_pass": [
+    {
+      "answer": "200 taken",
+      "asked_the_list_about": [],
+      "counted_as_raised": 2,
+      "entry": "kept, never went out",
+      "kept_after": {},
+      "list": "(not asked)",
+      "posted": [
+        "CAM_ONE",
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "400 refused as such",
+      "asked_the_list_about": [],
+      "counted_as_raised": 1,
+      "entry": "kept, never went out",
+      "kept_after": {},
+      "list": "(not asked)",
+      "posted": [
+        "CAM_ONE",
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": [
+        "HTTP 400: refused"
+      ]
+    },
+    {
+      "answer": "404 refused for itself",
+      "asked_the_list_about": [],
+      "counted_as_raised": 1,
+      "entry": "kept, never went out",
+      "kept_after": {
+        "one": {
+          "going_out": false
+        }
+      },
+      "list": "(not asked)",
+      "posted": [
+        "CAM_ONE",
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "429 busy",
+      "asked_the_list_about": [],
+      "counted_as_raised": 0,
+      "entry": "kept, never went out",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        },
+        "one": {
+          "going_out": false
+        }
+      },
+      "list": "(not asked)",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "503 away",
+      "asked_the_list_about": [],
+      "counted_as_raised": 0,
+      "entry": "kept, never went out",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        },
+        "one": {
+          "going_out": false
+        }
+      },
+      "list": "(not asked)",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "not reached",
+      "asked_the_list_about": [],
+      "counted_as_raised": 0,
+      "entry": "kept, never went out",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        },
+        "one": {
+          "going_out": false
+        }
+      },
+      "list": "(not asked)",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "no answer",
+      "asked_the_list_about": [],
+      "counted_as_raised": 0,
+      "entry": "kept, never went out",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        },
+        "one": {
+          "going_out": true,
+          "unanswered": 1
+        }
+      },
+      "list": "(not asked)",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "(not sent)",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 2,
+      "entry": "was going out when the backend stopped",
+      "kept_after": {},
+      "list": "found in the list",
+      "posted": [
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "200 taken",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 2,
+      "entry": "was going out when the backend stopped",
+      "kept_after": {},
+      "list": "not in the list",
+      "posted": [
+        "CAM_ONE",
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "400 refused as such",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 1,
+      "entry": "was going out when the backend stopped",
+      "kept_after": {},
+      "list": "not in the list",
+      "posted": [
+        "CAM_ONE",
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": [
+        "HTTP 400: refused"
+      ]
+    },
+    {
+      "answer": "404 refused for itself",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 1,
+      "entry": "was going out when the backend stopped",
+      "kept_after": {
+        "one": {
+          "going_out": false
+        }
+      },
+      "list": "not in the list",
+      "posted": [
+        "CAM_ONE",
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "429 busy",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 0,
+      "entry": "was going out when the backend stopped",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        },
+        "one": {
+          "going_out": false
+        }
+      },
+      "list": "not in the list",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "503 away",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 0,
+      "entry": "was going out when the backend stopped",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        },
+        "one": {
+          "going_out": false
+        }
+      },
+      "list": "not in the list",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "not reached",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 0,
+      "entry": "was going out when the backend stopped",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        },
+        "one": {
+          "going_out": false
+        }
+      },
+      "list": "not in the list",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "no answer",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 0,
+      "entry": "was going out when the backend stopped",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        },
+        "one": {
+          "going_out": true,
+          "unanswered": 1
+        }
+      },
+      "list": "not in the list",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "200 taken",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 2,
+      "entry": "was going out when the backend stopped",
+      "kept_after": {},
+      "list": "list cannot be asked",
+      "posted": [
+        "CAM_ONE",
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "400 refused as such",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 1,
+      "entry": "was going out when the backend stopped",
+      "kept_after": {},
+      "list": "list cannot be asked",
+      "posted": [
+        "CAM_ONE",
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": [
+        "HTTP 400: refused"
+      ]
+    },
+    {
+      "answer": "404 refused for itself",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 1,
+      "entry": "was going out when the backend stopped",
+      "kept_after": {
+        "one": {
+          "going_out": false
+        }
+      },
+      "list": "list cannot be asked",
+      "posted": [
+        "CAM_ONE",
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "429 busy",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 0,
+      "entry": "was going out when the backend stopped",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        },
+        "one": {
+          "going_out": false
+        }
+      },
+      "list": "list cannot be asked",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "503 away",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 0,
+      "entry": "was going out when the backend stopped",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        },
+        "one": {
+          "going_out": false
+        }
+      },
+      "list": "list cannot be asked",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "not reached",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 0,
+      "entry": "was going out when the backend stopped",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        },
+        "one": {
+          "going_out": false
+        }
+      },
+      "list": "list cannot be asked",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "no answer",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 0,
+      "entry": "was going out when the backend stopped",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        },
+        "one": {
+          "going_out": true,
+          "unanswered": 1
+        }
+      },
+      "list": "list cannot be asked",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "(not sent)",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 2,
+      "entry": "went out once without an answer",
+      "kept_after": {},
+      "list": "found in the list",
+      "posted": [
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "200 taken",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 2,
+      "entry": "went out once without an answer",
+      "kept_after": {},
+      "list": "not in the list",
+      "posted": [
+        "CAM_ONE",
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "400 refused as such",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 1,
+      "entry": "went out once without an answer",
+      "kept_after": {},
+      "list": "not in the list",
+      "posted": [
+        "CAM_ONE",
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": [
+        "HTTP 400: refused"
+      ]
+    },
+    {
+      "answer": "404 refused for itself",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 1,
+      "entry": "went out once without an answer",
+      "kept_after": {
+        "one": {
+          "going_out": false,
+          "unanswered": 1
+        }
+      },
+      "list": "not in the list",
+      "posted": [
+        "CAM_ONE",
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "429 busy",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 0,
+      "entry": "went out once without an answer",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        },
+        "one": {
+          "going_out": false,
+          "unanswered": 1
+        }
+      },
+      "list": "not in the list",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "503 away",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 0,
+      "entry": "went out once without an answer",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        },
+        "one": {
+          "going_out": false,
+          "unanswered": 1
+        }
+      },
+      "list": "not in the list",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "not reached",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 0,
+      "entry": "went out once without an answer",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        },
+        "one": {
+          "going_out": false,
+          "unanswered": 1
+        }
+      },
+      "list": "not in the list",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "no answer",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 0,
+      "entry": "went out once without an answer",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        }
+      },
+      "list": "not in the list",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": [
+        "HTTP -1: no answer after the request went out (synthetic)"
+      ]
+    },
+    {
+      "answer": "200 taken",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 2,
+      "entry": "went out once without an answer",
+      "kept_after": {},
+      "list": "list cannot be asked",
+      "posted": [
+        "CAM_ONE",
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "400 refused as such",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 1,
+      "entry": "went out once without an answer",
+      "kept_after": {},
+      "list": "list cannot be asked",
+      "posted": [
+        "CAM_ONE",
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": [
+        "HTTP 400: refused"
+      ]
+    },
+    {
+      "answer": "404 refused for itself",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 1,
+      "entry": "went out once without an answer",
+      "kept_after": {
+        "one": {
+          "going_out": false,
+          "unanswered": 1
+        }
+      },
+      "list": "list cannot be asked",
+      "posted": [
+        "CAM_ONE",
+        "CAM_NEXT"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "429 busy",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 0,
+      "entry": "went out once without an answer",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        },
+        "one": {
+          "going_out": false,
+          "unanswered": 1
+        }
+      },
+      "list": "list cannot be asked",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "503 away",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 0,
+      "entry": "went out once without an answer",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        },
+        "one": {
+          "going_out": false,
+          "unanswered": 1
+        }
+      },
+      "list": "list cannot be asked",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "not reached",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 0,
+      "entry": "went out once without an answer",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        },
+        "one": {
+          "going_out": false,
+          "unanswered": 1
+        }
+      },
+      "list": "list cannot be asked",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": []
+    },
+    {
+      "answer": "no answer",
+      "asked_the_list_about": [
+        "one"
+      ],
+      "counted_as_raised": 0,
+      "entry": "went out once without an answer",
+      "kept_after": {
+        "next": {
+          "going_out": false
+        }
+      },
+      "list": "list cannot be asked",
+      "posted": [
+        "CAM_ONE"
+      ],
+      "written_to_the_error_log": [
+        "HTTP -1: no answer after the request went out (synthetic)"
+      ]
+    }
+  ]
+}

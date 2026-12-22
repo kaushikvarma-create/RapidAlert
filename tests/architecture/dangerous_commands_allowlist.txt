@@ -1,0 +1,24 @@
+# Today's power-state words and container commands: `file | token | count`.
+# The tokens are the fixed lists POWER and DOCKER in test_dangerous_commands.py.
+# A line for backend/ is a text that mentions the word or the container supervisor's own call;
+# no line may be added for a command that powers the machine off.
+# The test fails on an occurrence that is not listed and on a listed occurrence that is gone:
+# this file only shrinks.
+# Rewritten with: python3 -m tests.architecture.test_dangerous_commands --regenerate
+# A baseline may be rewritten only in a commit that carries the owner's sign-off.
+backend/services/container_manager.py | docker-kill | 2
+backend/services/container_manager.py | docker-restart | 4
+backend/services/container_manager.py | docker-stop | 1
+backend/services/container_manager.py | reboot | 2
+backend/services/watchdog.py | docker-restart | 2
+backend/services/watchdog_emailer.py | reboot | 2
+run.sh | docker-rm | 3
+scripts/install_clean_mig_service.sh | reboot | 3
+scripts/rapidalert-boot-guard.sh | reboot | 1
+scripts/rapidalert-thermal-guard.sh | docker-stop | 1
+scripts/recreate_gpu_slice.sh | docker-stop | 1
+scripts/recreate_gpu_slice.sh | reboot | 1
+scripts/setup_always_on.sh | hibernate | 2
+scripts/setup_always_on.sh | suspend | 2
+scripts/setup_mig.sh | reboot | 3
+stop.sh | docker-stop | 1

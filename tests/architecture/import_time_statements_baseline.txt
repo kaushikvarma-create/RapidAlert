@@ -1,0 +1,17 @@
+# Statements under backend/ (main.py excepted) that run at import: `file | kind | count`.
+# builds-object: a name is bound to a new object of a class defined in the same file.
+# bare-call: a call whose result is not used (mkdir, addHandler, setLevel).
+# assigns-call: a name is bound to a value that holds a call outside PURE_CALLS of the test file.
+# test_import_side_effects.py fails on a new one and on a line that no longer occurs:
+# this file only shrinks.
+# Rewritten with: python3 -m tests.architecture.test_import_side_effects --regenerate
+# A baseline may be rewritten only in a commit that carries the owner's sign-off.
+backend/core/error_tracker.py | builds-object | 1
+backend/scanner/http.py | builds-object | 1
+backend/services/blackbox.py | builds-object | 1
+backend/services/clip_recorder.py | builds-object | 1
+backend/services/clip_service.py | builds-object | 1
+backend/services/container_manager.py | builds-object | 1
+backend/services/mediamtx_service.py | builds-object | 1
+backend/services/service_request.py | builds-object | 1
+backend/services/whatsapp_notifier.py | builds-object | 1

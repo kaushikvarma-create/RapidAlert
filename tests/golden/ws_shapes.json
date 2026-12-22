@@ -1,0 +1,41 @@
+{
+  "direct": {
+    "active_streams_count": [{"keys": ["active_cams", "active_streams", "stream_counts", "type"]}],
+    "init": [
+      {
+        "keys": ["alerts", "cameras", "concurrent_results", "drifts", "metrics", "network", "prompts", "recent_errors", "results", "system", "thumbnails", "type"],
+        "nested": {"metrics": {"keys": ["concurrency", "in_flight", "is_mig", "queue_depth", "vlm_mode", "vlm_shards"], "spreads": ["get_metrics()"]}, "prompts": {"keys": ["cameras", "followup", "master", "master_scene_context"]}}
+      }
+    ],
+    "ping": [{"keys": ["type"]}]
+  },
+  "broadcast": {
+    "active_streams_count": [{"keys": ["active_cams", "active_streams", "stream_counts", "type"]}],
+    "alert": [
+      {
+        "keys": ["data", "type"],
+        "nested": {
+          "data": {
+            "keys": [
+              "activity", "cam", "clip_path", "completion_tokens", "cycle", "delay_sec", "drift", "e2e_latency", "evolution", "followup_id", "id", "incident_id", "is_drift", "is_followup", "is_incident", "is_periodic", "labels", "latency",
+              "machinery", "model", "observation", "parent_id", "priority_flags", "prompt_tokens", "routine_flags", "safety", "severity", "thumbnail_b64", "thumbnails_b64", "timestamp", "tokens", "total_tokens", "trigger_badge",
+              "trigger_mode", "ts", "workers"
+            ]
+          }
+        }
+      }
+    ],
+    "alert_linked": [{"keys": ["followup_id", "incident_id", "parent_id", "type"]}],
+    "cameras": [{"keys": ["data", "type"]}],
+    "config_updated": [{"keys": ["cameras", "system", "type"]}],
+    "followup_status": [{"keys": ["active", "cam", "cycle", "delay_sec", "incident_id", "parent_id", "severity", "type"]}, {"keys": ["active", "cam", "cycle", "resolved", "severity", "type"]}],
+    "metrics": [{"keys": ["data", "type"], "nested": {"data": {"keys": ["concurrency", "in_flight", "is_mig", "queue_depth", "vlm_mode", "vlm_shards"], "spreads": ["get_metrics()"]}}}],
+    "network_status": [{"keys": ["data", "type"]}],
+    "prompts": [{"keys": ["data", "type"], "nested": {"data": {"keys": ["cameras", "followup", "master", "master_scene_context"]}}}],
+    "result_concurrent": [{"keys": ["cam", "cycle", "drift", "e2e_latency", "is_followup", "is_incident", "labels", "latency", "results", "thumbnails_b64", "trigger_to_post", "type"]}],
+    "scene_shift": [{"keys": ["cam", "drift", "thumbnail_b64", "thumbnails_b64", "timestamp", "type"]}],
+    "sys_metrics": [{"keys": ["cpu", "gpu", "ram", "type"]}],
+    "system_error": [{"keys": ["data", "type"]}]
+  },
+  "passed_through": ["send_json(data)"]
+}

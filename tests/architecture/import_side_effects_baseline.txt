@@ -1,0 +1,7 @@
+# Files under backend/ whose code has an effect when a module is imported: `kind | file`.
+# Kinds: mkdir, open-for-write, file-change, database, socket, process, signal, thread, loads-<library>.
+# Seen by importing each probed module in its own child process under an audit hook.
+# test_import_side_effects.py fails on a new origin and on a line that no longer occurs:
+# this file only shrinks and is empty after step 8.
+# Rewritten with: python3 -m tests.architecture.test_import_side_effects --regenerate
+# A baseline may be rewritten only in a commit that carries the owner's sign-off.

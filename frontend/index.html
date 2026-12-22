@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dancing+Script:wght@600;700&family=Poppins:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" media="print" onload="this.media='all'" />
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dancing+Script:wght@600;700&family=Poppins:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" /></noscript>
-  <link rel="stylesheet" href="/style.css?v=85" />
+  <link rel="stylesheet" href="/style.css?v=86" />
   <script src="/hls.min.js" defer></script>
   <script>
     (function() {
@@ -532,34 +532,77 @@
     </div>
 
     <!-- ── Scanner Tab ─────────────────────────────────────────── -->
+    <!-- The scan runs on the server as a job; app.js (section "Camera scanner") draws its
+         state here. Nothing in this block is filled with HTML from a device. -->
     <div class="stab-content" id="stab-scanner">
       <div class="scanner-section">
-        <h3>Network Camera Scanner</h3>
-        <p class="prompt-hint">Discovers ONVIF cameras (WS-Discovery multicast) + any device with RTSP port 554 open.</p>
+        <h3>Find cameras and recorders</h3>
+        <p class="prompt-hint">Looks for cameras and recorders on the chosen networks and reads their names. Nothing is added until you press "Add selected".</p>
 
         <div class="scanner-controls">
+          <div>
+            <span class="field-label">Networks to scan</span>
+            <div class="scan-net-list" id="scan-net-list"></div>
+            <div class="prompt-hint" id="scan-net-total"></div>
+          </div>
+
           <div class="form-grid-2">
             <div>
-              <label class="field-label">Subnet (auto-detected)</label>
-              <input id="scan-subnet" type="text" class="input" placeholder="192.168.1.0/24">
+              <label class="field-label" for="scan-target">Other address or range (optional)</label>
+              <input id="scan-target" type="text" class="input" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="One address, or a range such as 10.9.8.0/24">
             </div>
             <div>
-              <label class="field-label">Credentials (optional)</label>
+              <label class="field-label" for="scan-user">Camera login (optional)</label>
+              <!-- Not inside a form element, no login-like field names, autocomplete off /
+                   new-password: the browser must not put the administrator's saved login here. -->
               <div class="creds-row">
-                <input id="scan-user" type="text" class="input" placeholder="admin">
-                <input id="scan-pass" type="password" class="input" placeholder="password">
+                <input id="scan-user" name="scan-device-account" type="text" class="input" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" placeholder="User name" aria-label="Camera user name">
+                <input id="scan-pass" name="scan-device-secret" type="password" class="input" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" placeholder="Password" aria-label="Camera password">
               </div>
             </div>
           </div>
-          <button class="btn-primary" id="btn-scan-network">🔍 Scan Network</button>
-          <span class="scan-status" id="scan-status"></span>
+          <p class="prompt-hint">Leave the login empty to use the stored camera login. A login typed here is used for this scan only, and each device is tried once with it.</p>
+
+          <div class="scan-option-row">
+            <label class="field-label" for="scan-read-cameras">Single cameras</label>
+            <select id="scan-read-cameras" class="input select-input">
+              <option value="auto" selected>Read their names when there are only a few (automatic)</option>
+              <option value="all">Read the name of every camera</option>
+              <option value="none">Do not read cameras that announce themselves</option>
+            </select>
+          </div>
+          <p class="prompt-hint">This choice is for cameras that answer the camera discovery call. Recorders, and devices that only show an open port, are always read once with the login: that is how a recorder is told from a camera.</p>
+
+          <div class="scan-actions">
+            <button class="btn-primary" id="btn-scan-start" type="button">Start scan</button>
+            <button class="btn-ghost" id="btn-scan-cancel" type="button" hidden>Cancel</button>
+            <span class="scan-status" id="scan-status" role="status"></span>
+          </div>
         </div>
 
-        <div class="scan-results-wrap" id="scan-results-wrap" style="display:none">
+        <div class="scan-progress-wrap" id="scan-progress-wrap" hidden>
+          <div class="scan-progress-head">
+            <span id="scan-phase"></span>
+            <span class="scan-elapsed" id="scan-elapsed"></span>
+          </div>
+          <div class="scan-progress" id="scan-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-labelledby="scan-phase">
+            <div class="scan-progress-bar" id="scan-progress-bar"></div>
+          </div>
+          <div class="scan-counts" id="scan-counts"></div>
+          <div class="scan-warnings" id="scan-warnings" hidden></div>
+        </div>
+
+        <div class="scan-results-wrap" id="scan-results-wrap" hidden>
           <div class="scan-results-header">
-            <span id="scan-count">0 cameras found</span>
-            <input id="scan-filter" type="text" class="input" placeholder="🔍 Search camera name or IP…" style="flex: 1; max-width: 300px; margin: 0 12px; padding: 4px 8px; font-size: 0.78rem;" />
-            <button class="btn-ghost" id="btn-scan-clear">Clear</button>
+            <span id="scan-count"></span>
+            <input id="scan-filter" type="text" class="input" autocomplete="off" spellcheck="false" placeholder="Search name, address or model" aria-label="Search the scan results">
+            <button class="btn-ghost" id="btn-scan-clear" type="button">Clear</button>
+          </div>
+          <div class="scan-toolbar">
+            <button class="btn-ghost" id="btn-scan-select-new" type="button" title="Ticks every channel that is not offline and not yet added. Channels of a device that does not report whether they are online are ticked too.">Select all online, not yet added</button>
+            <button class="btn-ghost" id="btn-scan-select-none" type="button">Clear selection</button>
+            <span class="scan-selected-count" id="scan-selected-count"></span>
+            <button class="btn-primary" id="btn-scan-add" type="button" disabled>Add selected</button>
           </div>
           <div class="scan-results" id="scan-results"></div>
         </div>
@@ -1551,6 +1594,6 @@
   <!-- ═══════════════════════════════════════════════════════════ TOAST -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="/app.js?v=93"></script>
+  <script src="/app.js?v=95"></script>
 </body>
 </html>

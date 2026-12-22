@@ -1,0 +1,33 @@
+# Today's imports that break the rules of tests/architecture/layers.py: `file -> imported module`.
+# The text after the two spaces and the hash is the rule that is broken (a comment).
+# test_import_rules.py fails on an edge that is not listed and on a listed edge that is gone:
+# this file only shrinks and is empty at step 37.
+# Rewritten with: python3 -m tests.architecture.test_import_rules --regenerate
+# A baseline may be rewritten only in a commit that carries the owner's sign-off.
+backend/main.py -> backend.core.config  # main may import only: app, main
+backend/main.py -> backend.core.env  # main may import only: app, main
+backend/main.py -> backend.core.error_tracker  # main may import only: app, main
+backend/main.py -> backend.core.shutdown_logger  # main may import only: app, main
+backend/main.py -> backend.scanner  # main may import only: app, main
+backend/main.py -> backend.scanner.api  # main may import only: app, main
+backend/main.py -> backend.schemas.requests  # main may import only: app, main
+backend/main.py -> backend.schemas.responses  # main may import only: app, main
+backend/main.py -> backend.services.blackbox  # main may import only: app, main
+backend/main.py -> backend.services.clip_service  # main may import only: app, main
+backend/main.py -> backend.services.mediamtx_service  # main may import only: app, main
+backend/main.py -> fastapi  # fastapi only in */router.py, backend/api and backend/app
+backend/main.py -> starlette  # fastapi only in */router.py, backend/api and backend/app
+backend/services/alert_engine.py -> backend.services.clip_recorder  # pipeline may import only: contracts, core, pipeline
+backend/services/nvidia_ingest.py -> gi  # gi only in backend/platform/thor
+backend/services/scene_trigger.py -> backend.services.clip_service  # trigger may import only: contracts, core, trigger
+backend/services/scene_trigger.py -> torch  # torch and transformers only in backend/trigger/dino.py
+backend/services/scene_trigger.py -> transformers  # torch and transformers only in backend/trigger/dino.py
+backend/services/scheduler.py -> backend.services.camera_manager  # pipeline may import only: contracts, core, pipeline
+backend/services/scheduler.py -> backend.services.clip_service  # pipeline may import only: contracts, core, pipeline
+backend/services/scheduler.py -> backend.services.frame_store  # pipeline may import only: contracts, core, pipeline
+backend/services/scheduler.py -> backend.services.service_request  # pipeline may import only: contracts, core, pipeline
+backend/services/scheduler.py -> backend.services.storage  # pipeline may import only: contracts, core, pipeline
+backend/services/scheduler.py -> backend.services.vlm_client  # pipeline may import only: contracts, core, pipeline
+backend/services/watchdog.py -> backend.services.container_manager  # ops may import only: contracts, core, ops
+backend/services/watchdog.py -> backend.services.watchdog_emailer  # ops may import only: contracts, core, ops
+backend/services/watchdog_emailer.py -> backend.services.blackbox  # outputs.mail may import only: contracts, core, outputs.mail

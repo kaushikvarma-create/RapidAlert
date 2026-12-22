@@ -23,11 +23,12 @@ from pathlib import Path
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any, List, Tuple
 
-import weasyprint
 from jinja2 import Environment
 
 from backend.core import env as env_file
+from backend.core import paths
 from backend.core.config import DATABASE_PATH, SYSTEM_CONFIG_PATH, CAMERAS_CONFIG_PATH, DEFAULT_VLM_MODEL
+from backend.core.settings import store as settings_store
 from backend.core.error_tracker import error_tracker
 from backend.core.shutdown_logger import log_system_event
 
@@ -50,7 +51,23 @@ REPORT_CATCHUP_MIN = 10   # a slot can still be served this many minutes late (e
 # report_title, report_site_logo, report_provider_logo).
 DEFAULT_SITE_NAME = "Alekhya Rise"
 DEFAULT_PROVIDER_NAME = "Clove Technologies"
-ASSETS_DIR = Path(__file__).resolve().parent.parent / "templates" / "assets"
+ASSETS_DIR = paths.templates_dir() / "assets"
+
+
+def render_report_html(template_str: str, **context: Any) -> str:
+    """
+    The report page that WeasyPrint turns into the PDF. Autoescape is on: the model's text, camera
+    names and settings reach the page as text, never as markup. The one value that is markup on
+    purpose, written_summary_html (from _link_summary_to_events, which escapes the words itself and
+    adds only the links to the incident rows), is marked safe. In the template, the site and provider
+    names in the page footer's CSS carry `| safe`: inside CSS an HTML escape would be printed as
+    written (&amp;), so they go in as before (they come from system.json, not from the model).
+    """
+    from markupsafe import Markup
+
+    if context.get("written_summary_html"):
+        context["written_summary_html"] = Markup(context["written_summary_html"])
+    return Environment(autoescape=True).from_string(template_str).render(**context)
 
 
 class ReportingService:
@@ -112,13 +129,8 @@ class ReportingService:
             )
 
     def _get_sys_config(self) -> dict:
-        try:
-            if self.config_path.exists():
-                with open(self.config_path, "r") as f:
-                    return json.load(f)
-        except Exception:
-            pass
-        return {}
+        # The file as written; a file that cannot be used gives its last good copy, else {} (as before).
+        return settings_store.read_fresh(self.config_path)
 
     def _get_vlm_model(self) -> str:
         cfg = self._get_sys_config()
@@ -884,15 +896,12 @@ class ReportingService:
         written_summary = self._plain_summary(written_summary_marked)
 
         # Render PDF via Jinja2 + WeasyPrint
-        template_file = Path(__file__).resolve().parent.parent / "templates" / "report_template.html"
+        template_file = paths.templates_dir() / "report_template.html"
         if not template_file.exists():
             raise FileNotFoundError(f"Report template not found at {template_file}")
 
         with open(template_file, "r") as f:
             template_str = f.read()
-
-        env = Environment()
-        template = env.from_string(template_str)
 
         sys_config = self._get_sys_config()
         site_name = sys_config.get("report_site_name", DEFAULT_SITE_NAME)
@@ -903,7 +912,8 @@ class ReportingService:
             path = Path(sys_config.get(key) or (ASSETS_DIR / default_file))
             return str(path.resolve()) if path.exists() else ""
 
-        html_content = template.render(
+        html_content = render_report_html(
+            template_str,
             settings={
                 "title": title,
                 "site_name": site_name,
@@ -928,6 +938,7 @@ class ReportingService:
         pdf_filename = f"{site_slug}_Site_Report_{now.strftime('%Y%m%d_%H%M%S')}.pdf"
         output_pdf_path = self.reports_dir / pdf_filename
 
+        import weasyprint      # loaded on first use: importing it runs library look-ups (ldconfig, gcc)
         weasyprint.HTML(string=html_content).write_pdf(str(output_pdf_path))
         self._explicit_link_targets(output_pdf_path)
         print(f"[ReportService] ✅ Executive PDF report compiled: {output_pdf_path}")

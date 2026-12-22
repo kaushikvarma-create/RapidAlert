@@ -64,6 +64,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from backend.core import env as env_file
+from backend.core import paths
 from backend.core.error_tracker import error_tracker
 from backend.core.config import CONFIG_DIR, DATA_DIR
 
@@ -120,6 +121,13 @@ class LoginError(RuntimeError):
     def __init__(self, text: str, retry: bool = False):
         super().__init__(text)
         self.retry = retry
+
+
+def _stored_clip(clip_path: Optional[str]) -> Optional[str]:
+    """The kept clip path as written, or where it is now when it moved with the data folder
+    (paths.resolve_stored). The pending file itself is not rewritten."""
+    found = paths.resolve_stored(clip_path) if clip_path else None
+    return str(found) if found is not None else clip_path
 
 
 def _slug(text: Any) -> str:
@@ -498,7 +506,7 @@ class ServiceRequestNotifier:
                                          "sent": True, "status": 200, "response": json.dumps({"SRId": found})})
                     continue
             self._going_out(key, True)
-            result = await asyncio.to_thread(self.submit, alert, dict(cfg, retry_now=False), item.get("clip_path"),
+            result = await asyncio.to_thread(self.submit, alert, dict(cfg, retry_now=False), _stored_clip(item.get("clip_path")),
                                              record_failure=False)
             status = result.get("status") or 0
             final = self._final(key, result)

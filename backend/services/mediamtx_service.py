@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -14,15 +15,36 @@ from typing import Any, Dict, List, Optional
 import httpx
 import yaml
 
-from backend.core.config import ROOT_DIR, CAMERAS_CONFIG_PATH
+from backend.core import paths
+from backend.core.config import CAMERAS_CONFIG_PATH
 from backend.core.error_tracker import error_tracker
 from backend.core import env as env_file
 
-STREAM_DIR = ROOT_DIR / "stream"
-MEDIAMTX_BIN = STREAM_DIR / "mediamtx"
-MEDIAMTX_YML = STREAM_DIR / "mediamtx.yml"
+STREAM_DIR = paths.run_dir()
+MEDIAMTX_BIN = paths.mediamtx_bin()
+MEDIAMTX_YML = paths.mediamtx_yml()
 MEDIAMTX_API_URL = "http://127.0.0.1:9997"
 MEDIAMTX_HLS_PORT = 8888
+PID_FILE_NAME = "mediamtx.pid"       # beside live_sources.json: the pid of the gateway this backend started
+
+
+def write_private(path: Path, text: str) -> None:
+    """Write `text` so that `path` is always either the old file or the complete new one, readable by
+    this user only (mode 0600): the settings carry the camera addresses with their logins."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")   # mode 0600
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def get_safe_cam_slug(cam_name: str) -> str:
@@ -34,11 +56,14 @@ def get_safe_cam_slug(cam_name: str) -> str:
 
 
 class MediaMTXService:
-    def __init__(self, root_dir: Path = ROOT_DIR):
-        self.root_dir = root_dir
-        self.stream_dir = root_dir / "stream"
-        self.bin_path = self.stream_dir / "mediamtx"
-        self.yml_path = self.stream_dir / "mediamtx.yml"
+    def __init__(self, stream_dir: Path = STREAM_DIR, bin_path: Path = MEDIAMTX_BIN, yml_path: Path = MEDIAMTX_YML,
+                 scripts_dir: Optional[Path] = None, proc_root: Path = Path("/proc")):
+        self.stream_dir = stream_dir                  # its settings and live_sources.json
+        self.bin_path = bin_path
+        self.yml_path = yml_path
+        self.scripts_dir = scripts_dir or paths.scripts_dir()
+        self.proc_root = proc_root                    # where processes are looked up (tests: a scratch tree)
+        self.pid_file = stream_dir / PID_FILE_NAME
         self._process: Optional[subprocess.Popen] = None
         self._lock = threading.Lock()
         self._is_running = False
@@ -60,7 +85,7 @@ class MediaMTXService:
             # It hardware-transcodes the camera's H.265 to H.264 so WebRTC can carry it.
             live_sources[f"{slug}_live"] = url
             paths_config[f"{slug}_live"] = {
-                "runOnDemand": str(self.root_dir / "scripts" / "stream_transcode.sh"),
+                "runOnDemand": str(self.scripts_dir / "stream_transcode.sh"),
                 "runOnDemandRestart": True,
                 "runOnDemandStartTimeout": "15s",
                 "runOnDemandCloseAfter": "10s",
@@ -104,12 +129,53 @@ class MediaMTXService:
         self.stream_dir.mkdir(parents=True, exist_ok=True)
         # slug -> camera URL map read by scripts/stream_transcode.sh (stream/ is gitignored).
         import json
-        with open(self.stream_dir / "live_sources.json", "w", encoding="utf-8") as f:
-            json.dump(live_sources, f)
+        write_private(self.stream_dir / "live_sources.json", json.dumps(live_sources))
         yml_str = yaml.dump(config_dict, sort_keys=False)
-        with open(self.yml_path, "w", encoding="utf-8") as f:
-            f.write(yml_str)
+        write_private(self.yml_path, yml_str)
         return yml_str
+
+    def _gateway_argv(self) -> List[str]:
+        return [str(self.bin_path), str(self.yml_path)]
+
+    def _argv_of(self, pid: int) -> List[str]:
+        try:
+            raw = (self.proc_root / str(pid) / "cmdline").read_bytes()
+        except OSError:
+            return []
+        return [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
+
+    def previous_gateway_pids(self) -> List[int]:
+        """
+        Gateways a backend of THIS checkout left running: the pid in the pid file, and any process whose
+        command line is exactly this gateway's (binary and settings file of this checkout: a gateway
+        started by a backend before the pid file existed). A gateway of another checkout or install has
+        another command line and is never touched (the pattern kill used before, on the text
+        "stream/mediamtx", matched every one).
+        """
+        wanted = self._gateway_argv()
+        found: List[int] = []
+        try:
+            pid = int(self.pid_file.read_text(encoding="utf-8").strip())
+            if self._argv_of(pid) == wanted:
+                found.append(pid)
+        except (OSError, ValueError):
+            pass
+        try:
+            entries = list(self.proc_root.iterdir())
+        except OSError:
+            entries = []
+        for entry in entries:
+            if entry.name.isdigit() and int(entry.name) not in found and int(entry.name) != os.getpid() \
+                    and self._argv_of(int(entry.name)) == wanted:
+                found.append(int(entry.name))
+        return found
+
+    def _stop_previous(self) -> None:
+        for pid in self.previous_gateway_pids():
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
 
     def start(self, cameras: Optional[List[Dict[str, Any]]] = None) -> bool:
         """Start the MediaMTX daemon process."""
@@ -149,9 +215,9 @@ class MediaMTXService:
                 else:
                     self.generate_config([])
 
-            # Kill any existing stray mediamtx processes on port 8888 / 9997
+            # Stop a gateway that a backend of this checkout left running (it holds port 8888 / 9997)
             try:
-                subprocess.run(["pkill", "-f", "stream/mediamtx"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self._stop_previous()
                 time.sleep(0.2)
             except Exception:
                 pass
@@ -165,6 +231,10 @@ class MediaMTXService:
                     preexec_fn=os.setsid,
                 )
                 self._is_running = True
+                try:
+                    write_private(self.pid_file, f"{self._process.pid}\n")
+                except OSError:
+                    pass
                 print(f"[MediaMTX] 🚀 Low-Latency HLS Gateway active on port {MEDIAMTX_HLS_PORT}")
                 return True
             except Exception as exc:
@@ -212,6 +282,10 @@ class MediaMTXService:
                     except Exception:
                         pass
                 self._process = None
+                try:
+                    self.pid_file.unlink()
+                except OSError:
+                    pass
             self._is_running = False
             print("[MediaMTX] 🛑 MediaMTX Gateway stopped")
 

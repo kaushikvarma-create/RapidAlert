@@ -1,0 +1,64 @@
+# Today's machine words outside the platform adapter: `file | token | count`.
+# The tokens are the fixed list TOKENS in test_platform_tokens.py.
+# The test fails on an occurrence that is not listed and on a listed occurrence that is gone:
+# this file only shrinks.
+# Rewritten with: python3 -m tests.architecture.test_platform_tokens --regenerate
+# A baseline may be rewritten only in a commit that carries the owner's sign-off.
+backend/core/config.py | interface-name | 2
+backend/core/config.py | mig | 3
+backend/main.py | docker | 5
+backend/main.py | mig | 22
+backend/scanner/netinfo.py | docker | 1
+backend/services/blackbox.py | anydesk | 19
+backend/services/blackbox.py | docker | 3
+backend/services/blackbox.py | hwmon | 4
+backend/services/blackbox.py | hwmon-chip | 9
+backend/services/blackbox.py | mig | 1
+backend/services/container_manager.py | docker | 28
+backend/services/container_manager.py | mig | 5
+backend/services/diagnostics.py | anydesk | 34
+backend/services/diagnostics.py | gdm | 3
+backend/services/diagnostics.py | loginctl | 2
+backend/services/diagnostics.py | mig | 7
+backend/services/network_service.py | docker | 1
+backend/services/network_service.py | interface-name | 6
+backend/services/network_service.py | nmcli | 21
+backend/services/nvidia_ingest.py | mig | 22
+backend/services/nvidia_ingest.py | nv-decoder | 2
+backend/services/scheduler.py | mig | 6
+backend/services/vlm_client.py | mig | 22
+backend/services/watchdog.py | docker | 10
+backend/services/watchdog.py | mig | 12
+backend/services/watchdog_emailer.py | docker | 3
+backend/services/watchdog_emailer.py | mig | 1
+rapidalert.service | docker | 2
+rapidalert.service | mig | 2
+run.sh | docker | 9
+run.sh | mig | 18
+scripts/blackbox_show.py | anydesk | 5
+scripts/create-thor-mig.sh | mig | 22
+scripts/create-thor-mig.sh | nvidia-caps | 3
+scripts/install_clean_mig_service.sh | docker | 2
+scripts/install_clean_mig_service.sh | gdm | 2
+scripts/install_clean_mig_service.sh | mig | 19
+scripts/install_clean_mig_service.sh | nvidia-caps | 1
+scripts/rapidalert-boot-guard.sh | anydesk | 17
+scripts/rapidalert-boot-guard.sh | gdm | 6
+scripts/rapidalert-boot-guard.sh | loginctl | 4
+scripts/rapidalert-boot-guard.sh | mig | 4
+scripts/rapidalert-remote-keeper.sh | anydesk | 32
+scripts/rapidalert-thermal-guard.sh | docker | 1
+scripts/rapidalert-thermal-guard.sh | hwmon | 2
+scripts/recreate_gpu_slice.sh | docker | 1
+scripts/recreate_gpu_slice.sh | mig | 9
+scripts/recreate_gpu_slice.sh | nvidia-caps | 2
+scripts/setup_always_on.sh | anydesk | 6
+scripts/setup_always_on.sh | gdm | 1
+scripts/setup_always_on.sh | hwmon | 2
+scripts/setup_always_on.sh | mig | 15
+scripts/setup_mig.sh | mig | 51
+scripts/setup_mig.sh | nvidia-caps | 2
+scripts/setup_network_identity.sh | docker | 2
+scripts/system_health_audit.py | mig | 8
+scripts/system_health_audit.py | nv-decoder | 1
+stop.sh | docker | 2

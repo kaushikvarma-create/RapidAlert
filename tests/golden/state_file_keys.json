@@ -1,0 +1,23 @@
+{
+  "system_state.json": {
+    "written_at_start": {"keys": ["boot_id", "boot_time_str", "boot_wall_time", "host_boot_ts", "last_heartbeat", "last_heartbeat_str", "pid", "status"]},
+    "heartbeat": {"keys": ["boot_wall_time", "pid", "status"], "keys_set_later": ["last_heartbeat", "last_heartbeat_str", "status"]},
+    "clean_shutdown": {"keys": ["pid", "reason", "shutdown_at", "shutdown_at_str", "status"]},
+    "writer_methods": ["check_and_alert_prior_crash", "heartbeat_tick", "mark_clean_shutdown"]
+  },
+  "diagnostics_state.json": {"state": {"keys_set_later": ["boot_report_for"]}, "writer_methods": ["_save_state", "check_boot_report"]},
+  "service_requests_pending.json": {
+    "entry": {"keys": ["alert", "clip_path", "going_out", "until"]},
+    "entry.alert": {"keys_set_later": ["pictures"], "keys_copied_if_present": ["cam", "event_id", "id", "incident_id", "observation", "second_check", "severity", "thumbnail_b64", "timestamp", "ts"]},
+    "entry_marks": {"keys_set_later": ["going_out", "unanswered"]},
+    "writer_methods": ["_forget", "_going_out", "_keep", "_unanswered", "_write_pending"]
+  },
+  "watchdog_incidents.json": {
+    "incident": {
+      "keys": ["advice", "attempts", "cause", "crash_reason", "escalated", "evidence", "last_attempt_mono", "last_mail_wall", "mails", "opened_wall", "restart_can_fix"],
+      "keys_set_later": ["attempts", "escalated", "last_attempt_mono", "last_mail_wall", "mails"]
+    },
+    "incident_not_saved": {"keys": ["last_attempt_mono"]},
+    "writer_methods": ["_audit_and_heal_containers", "_save_incidents"]
+  }
+}

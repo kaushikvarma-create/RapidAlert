@@ -41,8 +41,6 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-import cv2
-
 from backend.core import env as env_file
 from backend.core.config import CLIPS_DIR, CONFIG_DIR
 
@@ -141,6 +139,7 @@ class ClipService:
     def take_snapshot(self, frame_buffer, cam: str, center_mono: float,
                       before: Optional[float] = None, after: Optional[float] = None) -> ClipSnapshot:
         """Blocking (JPEG encoding): call from a worker thread."""
+        import cv2      # loaded on first use, so importing this module stays light
         cfg = self.load_config()
         before = cfg["seconds_before"] if before is None else before
         after = cfg["seconds_after"] if after is None else after

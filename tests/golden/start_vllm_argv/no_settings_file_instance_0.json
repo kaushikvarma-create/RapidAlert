@@ -1,0 +1,25 @@
+{
+  "about": "Arguments scripts/start_vllm.sh passes to docker for the synthetic settings shown here. <HOME> is the caller's home directory; <CAPS> is /dev/nvidia-caps (a fake directory in the test holding the files listed under capability_files). 'summary' is derived from the last docker call for reading; 'docker_calls' is the pinned data. Written by tests/characterisation/test_start_vllm_argv.py; change only with the owner's sign-off.",
+  "case": "no_settings_file_instance_0",
+  "instance": 0,
+  "settings": null,
+  "capability_files": [
+    "nvidia-cap1",
+    "nvidia-cap12",
+    "nvidia-cap13",
+    "nvidia-cap2",
+    "nvidia-cap21",
+    "nvidia-cap22",
+    "nvidia-cap3"
+  ],
+  "exit_code": 1,
+  "stdout": "",
+  "external_commands": [
+    "bash",
+    "dirname",
+    "python3"
+  ],
+  "created_under_home": [],
+  "docker_calls": [],
+  "summary": null
+}
