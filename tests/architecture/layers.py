@@ -62,7 +62,7 @@ OUTPUT_PLUGINS = ("whatsapp", "tickets", "mail", "clips", "reports")
 
 # Directories directly under backend/ in the target layout (services/ is handled by the table above).
 TOP_PACKAGES = ("core", "contracts", "schemas", "platform", "ingest", "trigger", "inference", "pipeline",
-                "storage", "outputs", "live", "ops", "scanner", "auth", "api", "app", "cli")
+                "storage", "outputs", "live", "ops", "scanner", "locations", "auth", "api", "app", "cli")
 
 FEATURES = ("ingest", "trigger", "inference", "pipeline", "storage", "live", "ops", "auth", "outputs") \
     + tuple(f"outputs.{name}" for name in OUTPUT_PLUGINS)
@@ -108,6 +108,7 @@ MAY_IMPORT: Dict[str, FrozenSet[str]] = {
     "contracts": frozenset(),                           # standard library only
     "schemas":   frozenset(),                           # "as today": pydantic models, nothing from backend
     "scanner":   frozenset(),                           # nothing from backend outside itself
+    "locations": frozenset(),                           # like the scanner: nothing from backend outside itself
     "platform":  frozenset(_FOUNDATION),
     "storage":   frozenset({"core"}),                   # module contract: backend.core
     "auth":      frozenset({"core"}),                   # module contract: backend.core

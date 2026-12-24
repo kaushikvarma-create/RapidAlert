@@ -354,6 +354,10 @@ An address typed in the dashboard may carry the login as usual; when it is the o
 > [!WARNING]
 > The scanner offers a login only to devices it has decided to read, in the scheme the device asks for, and **once per device per scan**: after one refusal nothing more is sent to that device. It uses the login typed for the scan, else the stored login the device's cameras already use, else stored login 1. Repeating scans with a wrong login can still reach the lock-out limit of a camera or recorder, one failed login per scan.
 
+**Locations** (`backend/locations/`, dashboard: *Locations*):
+* The official list of site locations is uploaded as an Excel (`.xlsx`) or CSV file with the columns `LocationName`, `LocationType`, `Description` and `LocationID`; *Download model Excel* gives an empty file in that form. The page shows what would change before anything is saved. A location is known by its ID; an upload adds and updates, it never removes.
+* Each camera can be given one location, in the *Cameras* tab or while adding it from a scan. The list and the assignments are in `data/locations.db`. They are not sent with tickets yet.
+
 ---
 
 ## 📶 Network and Hotspot

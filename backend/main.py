@@ -95,6 +95,7 @@ from backend.scanner import Login as ScanLogin, ScanService, ScannerDeps, build_
 from backend.scanner.api import add_scanned_cameras, known_cameras as scanner_known_cameras
 from backend.app import lifecycle
 from backend.app.container import build_services
+from backend.app.locations import Locations, build_locations_router
 from backend.app.lifecycle import PRODUCTION, ShutdownState
 from backend.app import readiness
 
@@ -688,6 +689,7 @@ async def api_batch_update_cameras(cams: List[CameraBody]):
 async def api_delete_camera(name: str):
     camera_manager.remove_camera(name)
     _persist_cameras()
+    await asyncio.to_thread(locations.forget_camera, name)
     await ws_manager.broadcast({
         "type": "cameras",
         "data": camera_manager.get_config(),
@@ -1263,6 +1265,14 @@ scan_service = ScanService(
     name_key=get_safe_cam_slug,
 )
 app.include_router(build_scanner_router(scan_service, require_admin, ScannerDeps(add_cameras=_scanner_add_cameras)))
+
+
+# ══════════════════════════════════════════════════════════════
+#  REST — Site locations (backend/locations)
+# ══════════════════════════════════════════════════════════════
+
+locations = Locations(camera_manager)
+app.include_router(build_locations_router(locations.store, require_admin, locations.camera_names, locations.report))
 
 
 # ══════════════════════════════════════════════════════════════

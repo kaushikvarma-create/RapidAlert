@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dancing+Script:wght@600;700&family=Poppins:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" media="print" onload="this.media='all'" />
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dancing+Script:wght@600;700&family=Poppins:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" /></noscript>
-  <link rel="stylesheet" href="/style.css?v=86" />
+  <link rel="stylesheet" href="/style.css?v=87" />
   <script src="/hls.min.js" defer></script>
   <script>
     (function() {
@@ -270,6 +270,7 @@
       <button class="stab" data-stab="prompts">✏ Prompts</button>
       <button class="stab" data-stab="network">📶 Network &amp; Hotspot</button>
       <button class="stab" data-stab="scanner">🔍 Scan Cameras</button>
+      <button class="stab" data-stab="locations">📍 Locations</button>
       <button class="stab" data-stab="reports">📑 Reports</button>
       <button class="stab" data-stab="history">🗄 History</button>
       <button class="stab" data-stab="system">⚙ System</button>
@@ -301,7 +302,7 @@
         <table class="cam-table" id="cam-table">
           <thead>
             <tr>
-              <th>Name</th>
+              <th>Name / Location</th>
               <th>URL</th>
               <th>On</th>
               <th>Drift Thresh</th>
@@ -605,6 +606,44 @@
             <button class="btn-primary" id="btn-scan-add" type="button" disabled>Add selected</button>
           </div>
           <div class="scan-results" id="scan-results"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── Locations Tab ──────────────────────────────────────── -->
+    <!-- Filled by app.js (section "Site locations"); text from an uploaded file is never set as HTML. -->
+    <datalist id="location-options"></datalist>
+    <div class="stab-content" id="stab-locations">
+      <div class="scanner-section">
+        <h3>Site locations</h3>
+        <p class="prompt-hint">Upload the list of locations as an Excel (.xlsx) or CSV file. You see what will change before anything is saved, and an upload never removes a location. Then pick the location of each camera in the Cameras tab, or while adding it from a scan.</p>
+        <div class="scan-actions">
+          <button class="btn-primary" id="btn-loc-choose" type="button">Upload Excel or CSV</button>
+          <button class="btn-ghost" id="btn-loc-model" type="button">Download model Excel</button>
+          <input id="loc-file" type="file" accept=".xlsx,.csv" hidden aria-label="Excel or CSV file with locations">
+          <span class="scan-status" id="loc-status" role="status"></span>
+        </div>
+
+        <div class="scan-progress-wrap" id="loc-preview" hidden>
+          <div class="scan-progress-head"><span id="loc-preview-title"></span></div>
+          <div class="loc-lines" id="loc-preview-lines"></div>
+          <div class="scan-actions">
+            <button class="btn-primary" id="btn-loc-save" type="button">Save</button>
+            <button class="btn-ghost" id="btn-loc-cancel" type="button">Cancel</button>
+          </div>
+        </div>
+
+        <div class="scan-results-wrap">
+          <div class="scan-results-header">
+            <span id="loc-count"></span>
+            <input id="loc-filter" type="text" class="input" autocomplete="off" spellcheck="false" placeholder="Search name, type, ID or camera" aria-label="Search the locations">
+          </div>
+          <div class="loc-table-wrap">
+            <table class="cam-table">
+              <thead><tr><th>Name</th><th>Type</th><th>ID</th><th>Cameras</th><th></th></tr></thead>
+              <tbody id="loc-table-body"></tbody>
+            </table>
+          </div>
         </div>
       </div>
     </div>
@@ -1594,6 +1633,6 @@
   <!-- ═══════════════════════════════════════════════════════════ TOAST -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="/app.js?v=95"></script>
+  <script src="/app.js?v=96"></script>
 </body>
 </html>

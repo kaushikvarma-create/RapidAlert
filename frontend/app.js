@@ -2877,6 +2877,10 @@ const App = {
   },
 
   async _refreshAllSettingsData() {
+    this._locLoad().catch(e => {
+      console.error('Locations:', e);
+      this._locStatus(`The locations could not be loaded: ${e.message}`, 'err');
+    });
     try {
       // 1. Fetch system config & cameras
       const cfgRes = await fetch('/api/config');
@@ -3576,7 +3580,8 @@ const App = {
     for (const cam of cams) {
       const tr = document.createElement('tr');
       tr.innerHTML = `
-        <td><strong>${this._esc(cam.name)}</strong></td>
+        <td><strong>${this._esc(cam.name)}</strong>
+          <input type="text" class="input loc-pick" list="location-options" data-loc-cam="${this._esc(cam.name)}" autocomplete="off" aria-label="Location of ${this._esc(cam.name)}"></td>
         <td><span class="url-truncate" title="${this._esc(cam.url || '')}">${this._esc((cam.url || '').slice(0, 35))}…</span></td>
         <td>
           <label class="toggle">
@@ -3593,6 +3598,7 @@ const App = {
                    value="${this._esc(cam.normal_context || '')}" placeholder="Routine context…"></td>
         <td><button class="btn-danger btn-del" data-cam="${this._esc(cam.name)}">🗑</button></td>
       `;
+      this._locFillCameraInput(tr.querySelector('.loc-pick'));
       tbody.appendChild(tr);
     }
   },
@@ -3870,6 +3876,257 @@ const App = {
   },
 
   // ════════════════════════════════════════════════════════════
+  //  Site locations  (Settings → Locations, and the location of each camera)
+  // ════════════════════════════════════════════════════════════
+  // The list comes from uploaded Excel or CSV files and is kept by the server. A camera is given
+  // a location in the camera table or in the scan results; both use one shared list of choices.
+  // Text from a file is only ever set as text, never as HTML (the rule of the scanner section).
+
+  LOC_MAX_ROWS: 300,          // rows drawn at once; the search narrows the rest
+  LOC_CHANGES_SHOWN: 100,     // lines of a preview
+
+  _loc: {
+    list: [],                 // [{ location_id, name, type, description }]
+    cameras: {},              // camera name -> location_id
+    labels: new Map(),        // location_id -> text shown in the inputs
+    ids: new Map(),           // that text, or the ID, in small letters -> location_id
+    file: null,               // the chosen file, between the check and the save
+    busy: false,
+  },
+
+  _locSetData(data) {
+    const l = this._loc;
+    l.list = Array.isArray(data?.locations) ? data.locations : [];
+    l.list.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));     // A 101 before A 1001
+    l.cameras = data?.cameras && typeof data.cameras === 'object' ? data.cameras : {};
+    const count = new Map();
+    for (const loc of l.list) count.set(loc.name.toLowerCase(), (count.get(loc.name.toLowerCase()) || 0) + 1);
+    l.labels = new Map();
+    l.ids = new Map();
+    for (const loc of l.list) {
+      const label = count.get(loc.name.toLowerCase()) > 1 ? `${loc.name} (${loc.location_id})` : loc.name;
+      l.labels.set(loc.location_id, label);
+      l.ids.set(label.toLowerCase(), loc.location_id);
+    }
+    for (const loc of l.list) {
+      if (!l.ids.has(loc.location_id.toLowerCase())) l.ids.set(loc.location_id.toLowerCase(), loc.location_id);
+    }
+  },
+
+  // null: no location. undefined: the text is not a location of the list.
+  _locIdFrom(text) {
+    const wanted = String(text ?? '').trim().toLowerCase();
+    return wanted ? this._loc.ids.get(wanted) : null;
+  },
+
+  _locLabel(id) { return (id && this._loc.labels.get(id)) || ''; },
+
+  async _locLoad() {
+    const res = await this._scanRequest('GET', '/api/locations');
+    if (!res.ok) throw new Error(this._scanErrorText(res.body, res.status));
+    this._locSetData(res.body);
+    this._locRender();
+  },
+
+  _locRender() {
+    const options = document.getElementById('location-options');
+    if (options) {
+      options.textContent = '';
+      for (const loc of this._loc.list) {
+        const option = document.createElement('option');
+        option.value = this._locLabel(loc.location_id);
+        option.label = loc.location_id;
+        options.append(option);
+      }
+    }
+    document.querySelectorAll('#cam-table-body .loc-pick').forEach(input => this._locFillCameraInput(input));
+    this._locRenderList();
+    if (this._scan.job) this._scanRenderResults(this._scan.job, true);
+  },
+
+  _locFillCameraInput(input) {
+    input.value = this._locLabel(this._loc.cameras[input.dataset.locCam]);
+    input.title = this._loc.cameras[input.dataset.locCam] || '';
+    input.disabled = !this._loc.list.length;
+    input.placeholder = this._loc.list.length ? 'Pick a location…' : 'Upload locations first';
+  },
+
+  _locRenderList() {
+    const body = document.getElementById('loc-table-body');
+    if (!body) return;
+    const users = new Map();
+    for (const [cam, id] of Object.entries(this._loc.cameras)) users.set(id, [...(users.get(id) || []), cam]);
+    const words = (document.getElementById('loc-filter')?.value || '').toLowerCase().split(/\s+/).filter(Boolean);
+    const found = this._loc.list.filter(loc => {
+      const text = [loc.name, loc.type, loc.description, loc.location_id, ...(users.get(loc.location_id) || [])].join(' ').toLowerCase();
+      return words.every(word => text.includes(word));
+    });
+    body.textContent = '';
+    for (const loc of found.slice(0, this.LOC_MAX_ROWS)) {
+      const row = document.createElement('tr');
+      const cams = users.get(loc.location_id) || [];
+      row.append(this._scanEl('td', '', loc.name), this._scanEl('td', '', loc.type || '—'),
+        this._scanEl('td', 'loc-id', loc.location_id), this._scanEl('td', '', cams.join(', ') || '—'));
+      const remove = this._scanEl('button', 'btn-ghost scan-mini', 'Remove');
+      remove.type = 'button';
+      remove.dataset.locRemove = loc.location_id;
+      remove.disabled = cams.length > 0;
+      remove.title = cams.length ? 'A camera uses this location' : '';
+      const cell = this._scanEl('td', '');
+      cell.append(remove);
+      row.append(cell);
+      body.append(row);
+    }
+    const assigned = Object.keys(this._loc.cameras).length;
+    let text = this._loc.list.length ? `${this._loc.list.length} locations, ${assigned} cameras have one.` : 'No locations yet. Upload an Excel or CSV file.';
+    if (words.length) text += ` ${found.length} match the search.`;
+    if (found.length > this.LOC_MAX_ROWS) text += ` The first ${this.LOC_MAX_ROWS} are shown; search to narrow the list.`;
+    this._setText('loc-count', text);
+  },
+
+  _locStatus(text, kind) {
+    const el = document.getElementById('loc-status');
+    if (!el) return;
+    el.textContent = text;
+    el.className = `scan-status${kind === 'err' ? ' is-error' : kind === 'ok' ? ' is-ok' : ''}`;
+  },
+
+  // Sends the chosen file: first only to see what would change, then once more to save it.
+  async _locSend(apply) {
+    const l = this._loc;
+    if (!l.file || l.busy) return;
+    const button = document.getElementById('btn-loc-save');
+    l.busy = true;
+    if (button) button.disabled = true;
+    this._locStatus(apply ? 'Saving…' : 'Checking the file…');
+    try {
+      const res = await this._authFetch(`/api/locations/import?apply=${apply}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: l.file,
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body) throw new Error(this._scanErrorText(body, res.status));
+      if (body.applied) {
+        this._locClearPreview();
+        this._locStatus(`Saved: ${body.added.length} added, ${body.changed.length} changed.`, 'ok');
+        await this._locLoad();
+      } else {
+        this._locRenderPreview(body);
+      }
+    } catch (e) {
+      this._locClearPreview();
+      this._locStatus(e.message, 'err');
+    } finally {
+      l.busy = false;
+      if (button) button.disabled = false;
+    }
+  },
+
+  _locClearPreview() {
+    this._loc.file = null;
+    const input = document.getElementById('loc-file');
+    if (input) input.value = '';                      // the same file can be chosen again
+    const box = document.getElementById('loc-preview');
+    if (box) box.hidden = true;
+    this._locStatus('');
+  },
+
+  _locRenderPreview(body) {
+    const lines = document.getElementById('loc-preview-lines');
+    const button = document.getElementById('btn-loc-save');
+    const box = document.getElementById('loc-preview');
+    if (!lines || !button || !box) return;
+    const problems = body.problems || [];
+    lines.textContent = '';
+    const add = (cls, text) => lines.append(this._scanEl('div', cls, text));
+    this._locStatus('');
+    if (problems.length) {
+      this._setText('loc-preview-title', `${this._loc.file.name}: nothing can be saved until these rows are put right`);
+      problems.forEach(text => add('loc-line is-error', text));
+      if (body.problems_left_out) add('loc-line is-error', `… and ${body.problems_left_out} more`);
+      button.hidden = true;
+    } else {
+      const changes = body.added.length + body.changed.length;
+      this._setText('loc-preview-title', `${this._loc.file.name}: ${body.added.length} new, ${body.changed.length} changed, ${body.unchanged} already stored`);
+      (body.warnings || []).forEach(text => add('scan-warning', text));
+      const shown = [
+        ...body.changed.map(c => (c.old_name !== c.name ? `Changed: ${c.old_name} → ${c.name} (${c.location_id})` : `Changed: ${c.name} (${c.location_id})`)),
+        ...body.added.map(a => `New: ${a.name} (${a.location_id})`),
+      ];
+      shown.slice(0, this.LOC_CHANGES_SHOWN).forEach(text => add('loc-line', text));
+      if (shown.length > this.LOC_CHANGES_SHOWN) add('loc-line', `… and ${shown.length - this.LOC_CHANGES_SHOWN} more`);
+      if (body.not_in_file) add('loc-line', `${body.not_in_file} stored locations are not in this file. They stay.`);
+      button.hidden = !changes;
+      button.textContent = `Save ${changes} location${changes === 1 ? '' : 's'}`;
+    }
+    box.hidden = false;
+  },
+
+  async _locDownloadModel() {
+    const res = await this._authFetch('/api/locations/template');
+    if (!res.ok) throw new Error(`the system answered ${res.status}`);
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(await res.blob());
+    link.download = 'Locations_Model.xlsx';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  },
+
+  async _locRemove(id) {
+    if (!confirm(`Remove the location "${this._locLabel(id)}"?`)) return;
+    const res = await this._scanRequest('DELETE', `/api/locations?location_id=${encodeURIComponent(id)}`);
+    if (!res.ok) throw new Error(this._scanErrorText(res.body, res.status));
+    await this._locLoad();
+  },
+
+  // { camera name: location ID or null }
+  async _locAssign(cameras) {
+    const res = await this._scanRequest('POST', '/api/locations/cameras', { cameras });
+    if (!res.ok) throw new Error(this._scanErrorText(res.body, res.status));
+    for (const [cam, id] of Object.entries(cameras)) {
+      if (id) this._loc.cameras[cam] = id;
+      else delete this._loc.cameras[cam];
+    }
+    this._locRenderList();
+  },
+
+  async _locOnCameraPick(input) {
+    const cam = input.dataset.locCam;
+    const id = this._locIdFrom(input.value);
+    if (id === undefined) {
+      this._toast(`"${input.value}" is not in the location list. Pick one from the list.`);
+    } else if (id !== (this._loc.cameras[cam] || null)) {
+      try {
+        await this._locAssign({ [cam]: id });
+        this._toast(id ? `${cam}: location saved` : `${cam}: location removed`);
+      } catch (e) {
+        this._toast(`Location not saved: ${e.message}`);
+      }
+    }
+    this._locFillCameraInput(input);
+  },
+
+  _locBindEvents() {
+    const guard = (promise, what) => promise.catch(e => { console.error(what, e); this._toast(`${what}: ${e.message}`); });
+    const on = (id, type, fn) => document.getElementById(id)?.addEventListener(type, fn);
+    on('btn-loc-model', 'click', () => guard(this._locDownloadModel(), 'The model file could not be downloaded'));
+    on('btn-loc-choose', 'click', () => document.getElementById('loc-file')?.click());
+    on('loc-file', 'change', e => {
+      this._loc.file = e.target.files?.[0] || null;
+      if (this._loc.file) guard(this._locSend(false), 'The file could not be checked');
+    });
+    on('btn-loc-save', 'click', () => guard(this._locSend(true), 'The locations could not be saved'));
+    on('btn-loc-cancel', 'click', () => this._locClearPreview());
+    on('loc-filter', 'input', () => this._locRenderList());
+    on('loc-table-body', 'click', e => {
+      const id = e.target?.dataset?.locRemove;
+      if (id) guard(this._locRemove(id), 'The location could not be removed');
+    });
+    on('cam-table-body', 'change', e => {
+      if (e.target?.dataset?.locCam) guard(this._locOnCameraPick(e.target), 'The location could not be saved');
+    });
+  },
+
+  // ════════════════════════════════════════════════════════════
   //  Camera scanner  (Settings → Scan Cameras)
   // ════════════════════════════════════════════════════════════
   // The scan itself runs on the server as a job. This page starts a job, asks for its state
@@ -3950,6 +4207,7 @@ const App = {
     index: new Map(),        // "ip|channel" -> { dev, ch } of the list last drawn
     selected: new Set(),     // ticked rows
     names: new Map(),        // "ip|channel" -> name as edited by the user
+    locations: new Map(),    // "ip|channel" -> location ID picked for a camera to add
     results: new Map(),      // "ip|channel" -> answer of the last "Add selected"
     open: new Map(),         // group key -> unfolded, as last set by the user
   },
@@ -4256,6 +4514,7 @@ const App = {
       offline: ch.online === false,
       checked: selectable && s.selected.has(key),
       inputValue: this._scanText(inputValue),
+      location: this._locLabel(addedAs ? this._loc.cameras[addedAs] : s.locations.get(key)),
       result: this._scanResultView(result, ch),
       nameProblem: !!result && (result.status === 'name_taken' || result.status === 'invalid' || result.status === 'local_empty'),
       search: [label, ch.name, ch.suggested_name, addedAs, dev.ip, ch.camera_ip, dev.model, dev.name]
@@ -4378,6 +4637,7 @@ const App = {
     s.index = new Map();
     s.selected = new Set();
     s.names = new Map();
+    s.locations = new Map();
     s.results = new Map();
     s.open = new Map();
   },
@@ -4743,7 +5003,9 @@ const App = {
       const parts = [`${tally.added} added`];
       if (tally.exists) parts.push(`${tally.exists} already there`);
       if (tally.failed) parts.push(`${tally.failed} not added (see the rows)`);
-      this._scanSetStatus(parts.join(', ') + '.', tally.failed ? 'err' : 'ok');
+      const locationFault = await this._scanSaveLocations();
+      if (locationFault) parts.push(`locations not saved (${locationFault}); set them in the Cameras tab`);
+      this._scanSetStatus(parts.join(', ') + '.', tally.failed || locationFault ? 'err' : 'ok');
       this._toast(parts.join(', '));
     }
     if (s.job) this._scanRenderResults(s.job, true);
@@ -5177,7 +5439,19 @@ const App = {
     const result = this._scanEl('span', 'scan-ch-result', view.result ? view.result.text : '');
     if (view.result) result.classList.add(`is-${view.result.kind}`);
 
-    row.append(box, this._scanEl('span', 'scan-ch-num', view.label), main, input, result);
+    const place = document.createElement('input');
+    place.type = 'text';
+    place.className = 'input scan-ch-input';
+    place.dataset.scanRole = 'location';
+    place.dataset.scanKey = view.key;
+    place.value = view.location;
+    place.disabled = !view.selectable || !this._loc.list.length;
+    place.placeholder = view.selectable && this._loc.list.length ? 'Location…' : '';
+    place.autocomplete = 'off';
+    place.setAttribute('list', 'location-options');
+    place.setAttribute('aria-label', `Location of ${view.label}`);
+
+    row.append(box, this._scanEl('span', 'scan-ch-num', view.label), main, input, place, result);
     return row;
   },
 
@@ -5249,11 +5523,40 @@ const App = {
 
   _scanOnListChange(e) {
     const box = e.target;
+    if (box && box.dataset && box.dataset.scanRole === 'location') { this._scanOnLocationPick(box); return; }
     if (!box || !box.dataset || box.dataset.scanRole !== 'check') return;
     const s = this._scan;
     if (box.checked) s.selected.add(box.dataset.scanKey);
     else s.selected.delete(box.dataset.scanKey);
     this._scanUpdateControls();
+  },
+
+  _scanOnLocationPick(input) {
+    const picked = this._scan.locations;
+    const key = input.dataset.scanKey;
+    const id = this._locIdFrom(input.value);
+    if (id === undefined) this._toast(`"${input.value}" is not in the location list. Pick one from the list.`);
+    else if (id) picked.set(key, id);
+    else picked.delete(key);
+    input.value = this._locLabel(picked.get(key));
+  },
+
+  // The locations picked for cameras that were just added. Returns what went wrong, or ''.
+  async _scanSaveLocations() {
+    const s = this._scan;
+    const cameras = {};
+    for (const [key, id] of s.locations) {
+      const result = s.results.get(key);
+      if (result && result.status === 'added' && result.name) cameras[result.name] = id;
+    }
+    if (!Object.keys(cameras).length) return '';
+    try {
+      await this._locAssign(cameras);
+      s.locations = new Map([...s.locations].filter(([key]) => s.results.get(key)?.status !== 'added'));
+      return '';
+    } catch (e) {
+      return e.message;
+    }
   },
 
   // A name was edited: remember it (the list is redrawn while the scan runs) and take
@@ -6119,6 +6422,7 @@ const App = {
 
     // Scanner actions (all in the "Camera scanner" section)
     this._scanBindEvents();
+    this._locBindEvents();
 
     // Search inputs
     const alertSearchInput = document.getElementById('alert-search-input');
