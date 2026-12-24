@@ -2615,19 +2615,42 @@ select.input option {
 .btn-ghost.scan-mini { font-size: 0.72rem; padding: 3px 9px; }
 .scan-item-header .scan-mini { margin-left: auto; }
 
-/* One channel or camera: tick box, number or address, name and badges, name to add under, location, answer */
-.scan-ch-row { display: grid; grid-template-columns: 18px minmax(56px, max-content) minmax(0, 1fr) minmax(130px, 200px) minmax(130px, 200px) minmax(0, 170px); align-items: center; gap: 10px; padding: 5px 10px; background: var(--bg-card-hover); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+/* One channel or camera: tick box, number or address, name and badges, and at the right the name to add under
+   with the location below it; the answer of "Add selected" gets a line of its own */
+.scan-ch-row { display: grid; grid-template-columns: 18px minmax(56px, max-content) minmax(0, 1fr) minmax(130px, 250px); align-items: center; gap: 5px 10px; padding: 5px 10px; background: var(--bg-card-hover); border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .scan-ch-num { font-family: var(--font-mono); font-size: 0.72rem; font-weight: 600; color: var(--text-2); white-space: nowrap; }
 .scan-ch-main { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .scan-ch-name { font-weight: 600; font-size: 0.8rem; color: var(--text); overflow-wrap: anywhere; }
+.scan-ch-row .scan-ch-name { cursor: pointer; }
+.scan-ch-row .scan-ch-name:hover { text-decoration: underline; }
 .scan-ch-name.is-missing { font-weight: 400; font-style: italic; color: var(--text-3); }
 .scan-ch-details { font-size: 0.68rem; font-family: var(--font-mono); color: var(--text-3); }
 .scan-ch-input { padding: 4px 8px; font-size: 0.78rem; font-family: var(--font-mono); }
 .scan-ch-input:disabled { opacity: 0.6; }
+.scan-ch-input[hidden], .scan-ch-result:empty { display: none; }
+.scan-ch-place { grid-column: 4; }
+.scan-ch-check, .scan-ch-num, .scan-ch-main { grid-row: 1 / span 2; }
+.scan-ch-result { grid-column: 3 / -1; }
 .scan-ch-input.is-error { border-color: var(--red); }
 .scan-ch-result { font-size: 0.72rem; color: var(--text-2); overflow-wrap: anywhere; }
 .scan-ch-result.is-ok { color: var(--green); font-weight: 600; }
 .scan-ch-result.is-err { color: var(--red); }
+
+/* Live picture of a scanned channel: beside the settings panel where there is room, else over its corner,
+   so that the name and location of the row can be typed while it plays */
+.scan-view { position: fixed; bottom: 20px; right: 20px; width: min(420px, calc(100vw - 40px)); z-index: 5; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 8px 32px rgba(0,0,0,0.35); overflow: hidden; }
+.scan-view[hidden] { display: none; }
+.scan-view-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; }
+.scan-view-title { font-size: 0.8rem; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.scan-view-frame { position: relative; aspect-ratio: 16 / 9; background: #000; }
+.scan-view-frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.scan-view-frame img:not([src]) { visibility: hidden; }
+.scan-view-over { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px; text-align: center; pointer-events: none; }
+.scan-view-over span:not([hidden]) { padding: 6px 10px; border-radius: var(--radius-sm); background: rgba(0,0,0,0.7); color: #fff; font-size: 0.8rem; }
+.scan-view-over button { pointer-events: auto; background: var(--bg-card); }
+@media (min-width: 1320px) {
+  .scan-view { right: 880px; bottom: auto; top: 90px; }
+}
 
 .scan-plain-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 5px 10px; background: var(--bg-card-hover); border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .scan-fold-line { padding: 8px 14px; font-size: 0.78rem; color: var(--text-2); border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
@@ -2644,7 +2667,8 @@ select.input option {
 
 @media (max-width: 860px) {
   .scan-ch-row { grid-template-columns: 18px minmax(56px, max-content) minmax(0, 1fr); }
-  .scan-ch-input, .scan-ch-result { grid-column: 2 / -1; }
+  .scan-ch-check, .scan-ch-num, .scan-ch-main { grid-row: auto; }
+  .scan-ch-input, .scan-ch-place, .scan-ch-result { grid-column: 2 / -1; }
 }
 
 /* ── History tab ─────────────────────────────────────────────── */

@@ -80,6 +80,7 @@ TARGET = {
     ("POST", "/api/scanner/scans"): ADMIN,
     ("GET", "/api/scanner/scans/{job_id}"): ADMIN,
     ("POST", "/api/scanner/scans/{job_id}/cancel"): ADMIN,
+    ("GET", "/api/scanner/scans/{job_id}/preview"): ADMIN,
     ("POST", "/api/scanner/scans/{job_id}/add"): ADMIN,
     ("GET", "/api/locations"): ADMIN,
     ("GET", "/api/locations/template"): ADMIN,

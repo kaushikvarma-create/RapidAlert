@@ -153,6 +153,7 @@ function fakeFetch(url, opts) {
   const status = r.status;
   return Promise.resolve({
     ok: status >= 200 && status < 300, status,
+    body: r.stream ? { getReader: () => r.stream } : null,
     json: r.notJson ? () => Promise.reject(new Error('not json')) : () => Promise.resolve(JSON.parse(JSON.stringify(r.body))),
   });
 }
@@ -365,6 +366,60 @@ async function main() {
   eq(requests(), ['GET /api/scanner/scans/job-7'], 'pressing it shows the stored scan; no new scan is started');
   eq(rows().length, 4, 'the scan is on the page');
   eq($('btn-scan-start').textContent, 'Start scan', 'a finished scan: the button starts a new one again');
+
+  // ── live picture of a channel ─────────────────────────────────
+  const shown = []; const revoked = [];
+  globalThis.Blob = class { constructor(parts) { this.bytes = Array.from(parts[0]); } };
+  globalThis.URL = { createObjectURL: b => { shown.push(b.bytes); return `blob:${shown.length}`; }, revokeObjectURL: u => revoked.push(u) };
+  await showFinished(ALL);
+  let feed = null; let refuse = null;
+  const makeFeed = () => { const f = { waiting: [], queue: [] };
+    f.push = r => { if (f.waiting.length) f.waiting.shift()(r); else f.queue.push(r); };
+    f.read = () => (f.queue.length ? Promise.resolve(f.queue.shift()) : new Promise(res => f.waiting.push(res)));
+    return f; };
+  const jobHandler = server.handler;
+  server.handler = c => {
+    if (!c.url.includes('/preview?')) return jobHandler(c);
+    if (refuse) return refuse;
+    feed = makeFeed();
+    return { status: 200, stream: feed };
+  };
+  const viewKey = '10.9.8.5|1';
+  const viewOf = key => rowOf(key).querySelector('[data-scan-role="view"]');
+  server.calls = [];
+  viewOf(viewKey).fire('click', { target: viewOf(viewKey) });
+  await flush();
+  eq(requests(), ['GET /api/scanner/scans/job-1/preview?ip=10.9.8.5&channel=1'], 'View asks for the picture of that channel');
+  ok(server.calls[0].headers.Authorization, 'with the sign-in header');
+  ok(!$('scan-view').hidden && $('scan-view-title').textContent.includes('Gate 1'), 'the picture box opens with the name');
+  feed.push({ done: false, value: new Uint8Array([0, 0, 0, 2, 7]) });
+  await flush();
+  eq(shown, [], 'half a picture is not shown');
+  feed.push({ done: false, value: new Uint8Array([8, 0, 0, 0, 1, 9, 0, 0]) });
+  await flush();
+  eq(shown, [[9]], 'of two pictures that came together the newest is shown');
+  ok($('scan-view-note').hidden, 'and the note goes away');
+  feed.push({ done: false, value: new Uint8Array([0, 1, 5]) });
+  await flush();
+  eq(shown, [[9], [5]], 'a length cut in two is put together');
+  eq(revoked, ['blob:1'], 'the picture before is let go');
+  const firstView = App._scanView;
+  viewOf('10.9.8.6|1').fire('click', { target: viewOf('10.9.8.6|1') });
+  await flush();
+  ok(firstView.ctl.signal.aborted, 'another View ends the first picture');
+  feed.push({ done: true });
+  await flush();
+  ok(!$('btn-scan-view-again').hidden && $('scan-view-note').textContent.includes('stopped'), 'a picture that ends says so and can be shown again');
+  refuse = { status: 502, body: { detail: 'No picture came from this camera.' } };
+  $('btn-scan-view-again').fire('click');
+  await flush();
+  ok($('scan-view-note').textContent.includes('No picture came'), 'the reason of the server is shown');
+  rowOf(viewKey).querySelector('.scan-ch-name').fire('click', { target: rowOf(viewKey).querySelector('.scan-ch-name') });
+  await flush();
+  eq(App._scanView.key, viewKey, 'a click on the name shows that camera too');
+  const lastView = App._scanView;
+  App._scanPanelClosed();
+  ok($('scan-view').hidden && lastView.ctl.signal.aborted, 'closing the settings closes the picture');
 
   // ── the server no longer keeps a scan that was running ────────
   App._scanClear();

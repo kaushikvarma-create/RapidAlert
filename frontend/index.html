@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dancing+Script:wght@600;700&family=Poppins:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" media="print" onload="this.media='all'" />
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dancing+Script:wght@600;700&family=Poppins:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" /></noscript>
-  <link rel="stylesheet" href="/style.css?v=87" />
+  <link rel="stylesheet" href="/style.css?v=88" />
   <script src="/hls.min.js" defer></script>
   <script>
     (function() {
@@ -606,6 +606,19 @@
             <button class="btn-primary" id="btn-scan-add" type="button" disabled>Add selected</button>
           </div>
           <div class="scan-results" id="scan-results"></div>
+        </div>
+        <div class="scan-view" id="scan-view" role="region" aria-label="Live picture" hidden>
+          <div class="scan-view-head">
+            <span class="scan-view-title" id="scan-view-title"></span>
+            <button class="btn-ghost scan-mini" id="btn-scan-view-close" type="button">Close</button>
+          </div>
+          <div class="scan-view-frame">
+            <img id="scan-view-img" alt="">
+            <div class="scan-view-over">
+              <span id="scan-view-note" role="status"></span>
+              <button class="btn-ghost scan-mini" id="btn-scan-view-again" type="button" hidden>Show again</button>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -1633,6 +1646,6 @@
   <!-- ═══════════════════════════════════════════════════════════ TOAST -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="/app.js?v=96"></script>
+  <script src="/app.js?v=97"></script>
 </body>
 </html>

@@ -4649,10 +4649,94 @@ const App = {
     s.open = new Map();
   },
 
+  // ── Live picture of one channel ───────────────────────────────
+  // One picture at a time. The answer is a row of JPEGs, each with its length in front (four
+  // bytes, big endian); it is read here and not by an <img>, because the request needs the
+  // sign-in header and the server's reason has to be shown when no picture comes.
+
+  _scanView: { ctl: null, key: null, src: null },
+
+  _scanViewClose() {
+    const v = this._scanView;
+    if (v.ctl) v.ctl.abort();                    // the server then lets go of the camera
+    if (v.src) URL.revokeObjectURL(v.src);
+    this._scanView = { ctl: null, key: null, src: null };
+    const box = document.getElementById('scan-view');
+    if (box) box.hidden = true;
+    document.getElementById('scan-view-img')?.removeAttribute('src');
+  },
+
+  _scanViewNote(text, again) {
+    const note = document.getElementById('scan-view-note');
+    if (note) { note.textContent = text; note.hidden = !text; }
+    const btn = document.getElementById('btn-scan-view-again');
+    if (btn) btn.hidden = !again;
+  },
+
+  async _scanViewOpen(key) {
+    const s = this._scan;
+    const entry = s.index.get(key);
+    if (!entry || !s.jobId) return;
+    this._scanViewClose();
+    const { dev, ch } = entry;
+    const v = { ctl: new AbortController(), key, src: null };
+    this._scanView = v;
+    const title = document.getElementById('scan-view-title');
+    if (title) title.textContent = this._scanText(`${ch.name || ch.suggested_name || 'No name'} · ${dev.ip} · CH ${ch.number}`);
+    this._scanViewNote('Connecting to the camera…', false);
+    document.getElementById('scan-view').hidden = false;
+    let message = '';
+    try {
+      const query = `ip=${encodeURIComponent(dev.ip)}&channel=${encodeURIComponent(ch.number)}`;
+      const res = await this._authFetch(`/api/scanner/scans/${encodeURIComponent(s.jobId)}/preview?${query}`, { signal: v.ctl.signal });
+      if (res.ok) {
+        await this._scanViewRead(v, res.body.getReader());
+        message = 'The live picture has stopped.';
+      } else {
+        const body = await res.json().catch(() => null);   // an error page without JSON: its status is shown
+        message = this._scanErrorText(body, res.status);
+      }
+    } catch (e) {
+      message = 'The live picture was interrupted.';
+    }
+    if (this._scanView === v) this._scanViewNote(message, true);
+  },
+
+  async _scanViewRead(v, reader) {
+    let data = new Uint8Array(0);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done || this._scanView !== v) return;
+      const joined = new Uint8Array(data.length + value.length);
+      joined.set(data);
+      joined.set(value, data.length);
+      data = joined;
+      let picture = null;                        // of several that came together only the newest is shown
+      while (data.length >= 4) {
+        const size = new DataView(data.buffer, data.byteOffset).getUint32(0);
+        if (data.length < 4 + size) break;
+        picture = data.slice(4, 4 + size);
+        data = data.slice(4 + size);
+      }
+      if (picture) this._scanViewShow(v, picture);
+    }
+  },
+
+  _scanViewShow(v, picture) {
+    const img = document.getElementById('scan-view-img');
+    if (!img) return;
+    const old = v.src;
+    v.src = URL.createObjectURL(new Blob([picture], { type: 'image/jpeg' }));
+    img.src = v.src;
+    if (old) URL.revokeObjectURL(old);
+    this._scanViewNote('', false);
+  },
+
   // Show the job with this id and follow it until it ends.
   _scanAttach(jobId) {
     const s = this._scan;
     if (jobId !== s.jobId) {
+      this._scanViewClose();
       this._scanResetRows();
       const list = document.getElementById('scan-results');
       if (list) this._scanFill(list, []);
@@ -4807,6 +4891,7 @@ const App = {
   // sitting in the page.
   _scanPanelClosed() {
     this._scanStopPolling();
+    this._scanViewClose();
     for (const id of ['scan-user', 'scan-pass']) {
       const el = document.getElementById(id);
       if (el) el.value = '';
@@ -4929,6 +5014,7 @@ const App = {
   _scanClear() {
     const s = this._scan;
     if (s.polling) return;
+    this._scanViewClose();
     s.jobId = null;
     this._scanStoreJobId(null);
     this._scanResetRows();
@@ -5431,6 +5517,14 @@ const App = {
     const main = this._scanEl('div', 'scan-ch-main');
     main.append(this._scanEl('span', view.name ? 'scan-ch-name' : 'scan-ch-name is-missing', view.name || 'No name'));
     for (const badge of view.badges) main.append(this._scanEl('span', `badge ${badge.cls}`, badge.text));
+    if (typeof ch.stream_path === 'string' && ch.stream_path !== '') {
+      const look = this._scanEl('button', 'btn-ghost scan-mini', '▶ View');
+      look.type = 'button';
+      look.dataset.scanRole = 'view';
+      look.dataset.scanKey = view.key;
+      look.setAttribute('aria-label', `View ${view.label} live`);
+      main.append(look);
+    }
     if (view.details) main.append(this._scanEl('span', 'scan-ch-details', view.details));
 
     const input = document.createElement('input');
@@ -5450,7 +5544,8 @@ const App = {
 
     const place = document.createElement('input');
     place.type = 'text';
-    place.className = 'input scan-ch-input';
+    place.className = 'input scan-ch-input scan-ch-place';
+    place.hidden = !this._loc.list.length;       // no list uploaded yet: nothing to choose
     place.dataset.scanRole = 'location';
     place.dataset.scanKey = view.key;
     place.value = view.location;
@@ -5518,6 +5613,8 @@ const App = {
     on('scan-results', 'change', e => this._scanOnListChange(e));
     on('scan-results', 'input', e => this._scanOnListInput(e));
     on('scan-results', 'click', e => this._scanOnListClick(e));
+    on('btn-scan-view-close', 'click', () => this._scanViewClose());
+    on('btn-scan-view-again', 'click', () => this._scanGuard(this._scanViewOpen(this._scanView.key), 'Showing the camera'));
     for (const id of ['scan-target', 'scan-user', 'scan-pass']) {
       on(id, 'keydown', e => { if (e.key === 'Enter') this._scanGuard(this._scanStart(), 'Starting the scan'); });
     }
@@ -5589,6 +5686,12 @@ const App = {
   },
 
   _scanOnListClick(e) {
+    const near = sel => (e.target && typeof e.target.closest === 'function' ? e.target.closest(sel) : null);
+    const row = near('[data-scan-role="view"]') || near('.scan-ch-name') ? near('.scan-ch-row') : null;
+    if (row) {
+      this._scanGuard(this._scanViewOpen(row.dataset.scanKey), 'Showing the camera');
+      return;
+    }
     const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-scan-action]') : null;
     if (!btn) return;
     const action = btn.dataset.scanAction;
@@ -6110,6 +6213,7 @@ const App = {
     // Settings tabs
     document.querySelectorAll('.stab').forEach(btn => {
       btn.addEventListener('click', () => {
+        this._scanViewClose();
         document.querySelectorAll('.stab').forEach(b => b.classList.remove('active'));
         document.querySelectorAll('.stab-content').forEach(c => c.classList.remove('active'));
         btn.classList.add('active');

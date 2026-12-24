@@ -21,11 +21,12 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from fastapi import APIRouter, Body, Depends, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from backend.scanner import naming
 from backend.scanner.models import KIND_RECORDER, Login, ScanJob, ScanRequest
+from backend.scanner.preview import NoPicture, Preview, PreviewBusy, Previews
 from backend.scanner.service import ScanBusy, ScanService
 
 ADDED = "added"
@@ -469,8 +470,26 @@ def _scrubbed(text: str, requests: Sequence[Tuple[int, AddRequest]]) -> str:
 
 # ── the routes ───────────────────────────────────────────────────
 
-def build_router(service: ScanService, require_admin: Callable[..., Any], deps: ScannerDeps) -> APIRouter:
+class PreviewResponse(StreamingResponse):
+    """The pictures of one live preview; the preview is closed however the answer ends."""
+
+    def __init__(self, preview: Preview) -> None:
+        # "identity": the web server's compression would hold pictures back.
+        super().__init__(preview.pictures(), media_type="application/octet-stream",
+                         headers={"Cache-Control": "no-store", "Content-Encoding": "identity"})
+        self._preview = preview
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._preview.close()
+
+
+def build_router(service: ScanService, require_admin: Callable[..., Any], deps: ScannerDeps,
+                 previews: Optional[Previews] = None) -> APIRouter:
     """The routes under /api/scanner. Every route runs `require_admin` first."""
+    previews = previews or Previews()
 
     @asynccontextmanager
     async def lifespan(_app: Any) -> AsyncIterator[None]:
@@ -521,6 +540,25 @@ def build_router(service: ScanService, require_admin: Callable[..., Any], deps: 
         if job is None:
             raise HTTPException(status_code=404, detail="This scan is not known (any more). Scan again.")
         return JSONResponse(job.to_public())
+
+    # The live picture of one channel of a scan, added or not (see preview.py). The page names
+    # the device and the channel; address and login come from the job, as when a camera is added.
+    @router.get("/scans/{job_id}/preview")
+    async def preview_channel(request: Request, job_id: str, ip: str, channel: int) -> PreviewResponse:
+        problem, found = _add_request(job_or_404(job_id), ip, channel, "preview")
+        if found is None:
+            raise HTTPException(status_code=404 if problem[0] == NOT_FOUND else 422, detail=problem[1])
+        try:
+            return PreviewResponse(await previews.open(found["host"], found["port"], found["path"], found["login"],
+                                                       request.is_disconnected))
+        except PreviewBusy:
+            raise HTTPException(status_code=409, detail="Too many live pictures are open. Close one and try again.") from None
+        except NoPicture:
+            raise HTTPException(status_code=502, detail="No picture came from this camera. It may be offline, or the "
+                                                        "device may not allow another viewer right now.") from None
+        except OSError as exc:
+            service.report(f"a live picture could not be started ({type(exc).__name__})")
+            raise HTTPException(status_code=500, detail="The live picture could not be started.") from None
 
     # A coroutine: the camera list is changed on the event loop, like every other change to it.
     @router.post("/scans/{job_id}/add")
