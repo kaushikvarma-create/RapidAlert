@@ -1077,3 +1077,161 @@ def test_resend_pass_survives_a_setting_it_cannot_read(tmp_path):
     assert make(tmp_path, resend_every_sec=45)._resend_wait() == 45.0 and make(tmp_path, resend_every_sec=1)._resend_wait() == 30.0
     n.config_path.write_text('{"enabled": true, "severities": 5}')
     assert n._resend_wait() == 300.0
+
+
+# ── Gaps found by the audit of 24 December ───────────────────────────
+
+LIST = "https://fm.example/list"
+
+
+@pytest.fixture
+def error_log(monkeypatch):
+    from backend.services import service_request as sr
+    logged = []
+    monkeypatch.setattr(sr.error_tracker, "capture_error", lambda message, **kw: logged.append(message))
+    return logged
+
+
+def answering(tmp_path, monkeypatch, status, body, **over):
+    """A sender whose requests really go through _post, to a system that always answers the same."""
+    import requests
+    from backend.services import service_request as sr
+    monkeypatch.setattr(sr, "RETRY_DELAYS", (0, 0, 0))
+    n = make(tmp_path, **over)
+    del n._post
+    sent = []
+
+    class Reply:
+        status_code, text = status, body
+
+    monkeypatch.setattr(requests, "post", lambda url, **kw: sent.append(url) or Reply())
+    return n, sent
+
+
+def test_single_picture_is_the_last_frame_when_asked_for_and_stays_with_the_request(tmp_path):
+    n = make(tmp_path, single_picture="latest", picture_field="uploadimage")
+    raise_alerts_with = lambda it, frames: asyncio.run(_one(it, frames))
+
+    async def _one(it, frames):
+        it.notify(alert(ts=4e9), None, frames)
+        await asyncio.gather(*list(it._tasks))
+
+    raise_alerts_with(n, FRAMES)
+    assert n.uploads == [("image", "C_BLOCK_GF.jpeg")] and n.pictures[0][2] == base64.b64decode(FRAMES[-1])
+
+    away = make(tmp_path, single_picture="latest", picture_field="uploadimage")
+    away._post = lambda cfg, payload, picture=None: (False, 0, "network error")
+    raise_alerts_with(away, FRAMES)
+    later = make(tmp_path, single_picture="latest", picture_field="uploadimage")
+    assert asyncio.run(later.resend_pending()) == 1 and later.pictures[0][2] == base64.b64decode(FRAMES[-1])
+
+    for frames in (None, [], [None]):                         # no frames: the alert snapshot
+        plain = make(tmp_path, single_picture="latest", picture_field="uploadimage")
+        raise_alerts_with(plain, frames)
+        assert plain.pictures[0][2].startswith(b"\xff\xd8pic")
+
+
+@pytest.mark.parametrize("status", [500, 502, 504])
+def test_gateway_error_is_looked_up_before_every_further_try(tmp_path, monkeypatch, error_log, status):
+    import time
+    n, sent = answering(tmp_path, monkeypatch, status, "bad gateway", lookup_url=LIST)
+    answers = [None, "", "", ""]                               # list away, then: the request is not in it
+    n.raised_already = lambda cfg, a: answers.pop(0)
+    raise_alerts(n, alert(ts=time.time()))
+    assert len(sent) == 1 and n._pending()[0]["going_out"] is True and "does not show it" in error_log[0]
+    asyncio.run(n.resend_pending())
+    assert len(sent) == 1 and kept(n) == ["EVT-1"]             # the list could not be asked: it waits
+    for tries in (2, 3, 4):                                    # a long outage loses nothing
+        asyncio.run(n.resend_pending())
+        assert len(sent) == tries and kept(n) == ["EVT-1"]
+    n.raised_already = lambda cfg, a: "SR-5"                   # stored after all: never sent again
+    assert asyncio.run(n.resend_pending()) == 1 and len(sent) == 4 and kept(n) == []
+
+
+def test_busy_server_and_a_system_without_a_list_are_tried_again_as_before(tmp_path, monkeypatch, error_log):
+    n, sent = answering(tmp_path, monkeypatch, 503, "busy", lookup_url=LIST)
+    raise_alerts(n, alert(ts=4e9))
+    assert len(sent) == 4 and n._pending()[0]["going_out"] is False
+    other, sent = answering(tmp_path, monkeypatch, 502, "bad gateway")
+    raise_alerts(other, alert(ts=4e9))
+    assert len(sent) == 4 and other._pending()[0]["going_out"] is False
+
+
+def test_request_whose_list_never_answers_is_sent_in_the_last_pass(tmp_path):
+    import time
+    n = make(tmp_path, lookup_url=LIST)
+    n.raised_already = lambda cfg, a: None
+    n._ask_first.add("one")                                    # it was answered with HTTP 502
+    entry = {"alert": alert(id="one", ts=time.time()), "clip_path": None, "going_out": True}
+    n._write_pending([dict(entry, until=time.time() + 3600)])
+    assert asyncio.run(n.resend_pending()) == 0 and n.posts == [] and kept(n) == ["one"]
+    n._write_pending([dict(entry, until=time.time() + 60)])
+    assert asyncio.run(n.resend_pending()) == 1 and len(n.posts) == 1 and kept(n) == []
+
+
+@pytest.mark.parametrize("body, lookup", [('{"success": false, "message": "db error"}', ""), ('{"status": "error"}', LIST),
+                                          ("<html>login</html>", LIST), ('{"Title": "HIGH alert"}', LIST)])
+def test_a_200_that_does_not_confirm_the_request_is_not_taken_as_raised(tmp_path, monkeypatch, error_log, body, lookup):
+    import time
+    n, sent = answering(tmp_path, monkeypatch, 200, body, lookup_url=lookup)
+    raise_alerts(n, alert(ts=time.time()))
+    assert len(sent) == 1 and kept(n) == ["EVT-1"] and "HTTP 200 but" in error_log[0]
+    n.raised_already = lambda cfg, a: ""
+    asyncio.run(n.resend_pending())
+    assert len(sent) == 2 and kept(n) == [] and len(error_log) == 2      # once more, then given up
+
+
+def test_request_number_is_found_beyond_the_part_of_the_answer_that_is_kept(tmp_path, monkeypatch, error_log):
+    body = json.dumps({"Description": "x" * 3000, "success": True, "SRId": "SR-1708"})
+    n, sent = answering(tmp_path, monkeypatch, 200, body, lookup_url=LIST)
+    raise_alerts(n, alert())
+    assert len(sent) == 1 and kept(n) == [] and error_log == []
+    assert "SR-1708" in json.loads((tmp_path / "log.jsonl").read_text().splitlines()[-1])["response"]
+
+
+@pytest.mark.parametrize("text", ['{"enabled": true,', "[]", json.dumps(dict(SITE, url="")),
+                                  json.dumps(dict(SITE, cooldown_sec="ten")), json.dumps(dict(SITE, severities=5))])
+def test_unusable_settings_are_written_to_the_error_log(tmp_path, error_log, text):
+    n = make(tmp_path)
+    n.config_path.write_text(text)
+    n.check_settings()
+    n.check_settings()
+    assert len(error_log) == 1 and "cannot be raised" in error_log[0]    # once for each problem
+
+    async def run():
+        return n.notify(alert()), n.notify(alert(severity="LOW"))
+
+    assert asyncio.run(run()) == (False, False) and n.posts == []
+    assert len(error_log) == 2 and "EVT-1" in error_log[1]               # and for the alert that got no request
+    n.config_path.write_text(json.dumps(SITE))
+    n.check_settings()
+    n.config_path.write_text(text)
+    n.check_settings()
+    assert len(error_log) == 3                                           # broken again: said again
+
+
+def test_switched_off_is_no_error(tmp_path, error_log):
+    n = make(tmp_path, enabled=False)
+    n.check_settings()
+
+    async def run():
+        return n.notify(alert())
+
+    assert asyncio.run(run()) is False and error_log == []
+
+
+def test_extreme_alert_raises_a_request_with_the_priority_of_high(tmp_path):
+    n = make(tmp_path)
+    raise_alerts(n, alert(severity="EXTREME"))
+    assert n.posts[0]["Priority"] == "High" and n.posts[0]["Title"] == "EXTREME alert at C_BLOCK_GF"
+    low = make(tmp_path, severities=["LOW"])
+    raise_alerts(low, alert(severity="EXTREME"))
+    assert low.posts == []
+
+
+def test_incident_left_out_by_the_cooldown_is_noted_once(tmp_path, capsys):
+    n = make(tmp_path)
+    raise_alerts(n, alert(), recheck("HIGH"), alert(id="EVT-7", incident_id="INC-7"),
+                 recheck("HIGH", id="EVT-8", incident_id="INC-7"), alert(id="EVT-9", incident_id="INC-9", severity="LOW"))
+    noted = [line for line in capsys.readouterr().out.splitlines() if "⏭" in line]
+    assert len(n.posts) == 1 and len(noted) == 1 and "EVT-7" in noted[0] and "cooldown_sec 600" in noted[0]

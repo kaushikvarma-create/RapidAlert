@@ -4,7 +4,8 @@ Service requests — raise a ticket in the facility-management system for an ale
 WHAT IS SENT, for an alert of the configured severities (HIGH by default):
   1. Pictures. With "pictures" above 1, that many of the frames the model was shown, spread
      evenly from the first to the last (for a motion trigger: before, at and after it);
-     otherwise the one alert snapshot. Each goes to the system's media-upload endpoint as a
+     otherwise one: the alert snapshot (the trigger moment) or, with "single_picture" set to
+     "latest", the last of those frames, where what happened can be seen. Each goes to the system's media-upload endpoint as a
      multipart form (file, enterprise-code, property-id, media-type = image | video), which
      stores it and answers {"url": ..., "key": ...}. With "media_bucket" set and an S3 key
      pair in .env the files go straight into that bucket instead, under the same names.
@@ -23,7 +24,8 @@ came from. A token that is no longer accepted (HTTP 401) is renewed once. The tw
 are in .env, already encrypted, and are sent as written (scripts/service_request_setup.py).
 Without "login_url", a fixed SERVICE_REQUEST_AUTHORIZATION from .env is sent, if there is one.
 
-WHEN. One request per incident and at most one per camera in cooldown_sec. With
+WHEN. One request per incident and at most one per camera in cooldown_sec (an incident left out for
+that is noted in the service's log). EXTREME counts as HIGH. With
 "confirm_wait_sec" above 0 the first HIGH look of a camera does not raise the request at once:
 it waits for the next look of that camera. HIGH again raises it, with both descriptions; a
 re-check of the same incident that says LOW or MEDIUM drops it; and if no second look comes in
@@ -34,7 +36,8 @@ before it is sent and removed once the system has it. While the system is away i
 every resend_every_sec for resend_hours, also after a restart of the backend. A request that
 went out and got no answer, or was going out when the backend stopped, may have been raised all
 the same: the resend pass first asks the system's own list ("lookup_url") and sends it again
-only if it is not there.
+only if it is not there. The same goes for HTTP 500, 502 and 504, which can come after the system
+has stored the request, and for an answer of 200 that says it failed or has no request number.
 
 ITS OWN THREAD. The rest of RapidAlert only calls post(), which hands the alert to the sender's
 own thread and returns at once. Everything else happens in that thread, on its own event loop
@@ -42,7 +45,8 @@ with its own worker threads: reading the settings and the pending file, the wait
 look, the uploads, the request, the resend pass. So nothing here can delay or break a check or
 an alert, however slow the outside system is. Every failure ends as a log line, an entry in the
 error log and a record in data/service_requests.jsonl, which keeps what was sent and what came
-back.
+back. Settings that cannot be used are written to the error log too, once when they are found and
+again for every alert that got no request because of them.
 
 SETTINGS. Every site value (addresses, enterprise code, property, category, the BIM identifier
 of each camera) is in config/service_request.json; nothing about the site is in this code. That
@@ -91,6 +95,7 @@ DEFAULTS: Dict[str, Any] = {
     "camera_bim_identifiers": {},      # camera name -> BimIdentifier
     "picture_field": "",               # form field for the picture file in the request itself; empty = links only
     "pictures": 1,                     # how many of the frames given to the model are sent; 1 = the one snapshot
+    "single_picture": "trigger",       # with pictures 1: "trigger" = the alert snapshot, "latest" = the last frame the model saw
     "send_video": True,                # False: the clip is neither waited for nor uploaded
     "max_request_bytes": 1000000,      # the request with its picture sheet is kept under this size
     "request_fields": {},              # further fixed fields the system wants in every request
@@ -113,6 +118,10 @@ REFUSED_FOR_GOOD = (400, 413, 422)     # the request itself is not accepted; sen
 # the same ticket many times, and never sending again could lose it.
 NO_ANSWER = -1
 UNANSWERED_TRIES = 2
+# Answers that can come after the system has stored the request. Where its list can be asked, such
+# a request is not repeated at once; it is looked up before every further try.
+MAYBE_RAISED = (500, 502, 504)
+NUMBER_SETTINGS = ("pictures", "max_request_bytes", "cooldown_sec", "confirm_wait_sec", "resend_hours", "clip_wait_sec")
 
 
 class LoginError(RuntimeError):
@@ -141,11 +150,13 @@ class ServiceRequestNotifier:
         self.log_path = Path(log_path)
         self.pending_path = self.log_path.with_name("service_requests_pending.json")
         self._sending: set = set()                             # ids of alerts being sent, or waiting for a second look
+        self._ask_first: set = set()                           # ids answered with MAYBE_RAISED: not sent again unasked
         self._held: Dict[str, Dict[str, Any]] = {}             # camera -> its alert that waits for a second look
         self._env = env_get
         self._last_sent: Dict[str, float] = {}
         self._sent_incidents: Dict[str, float] = {}
         self._tasks: set = set()
+        self._settings_problem: Optional[str] = None           # the one last written to the error log
         self._token = ""
         self._token_for: Optional[Tuple[str, ...]] = None      # the login the token belongs to
         self._login_lock = threading.Lock()                    # requests run in worker threads
@@ -160,22 +171,45 @@ class ServiceRequestNotifier:
         try:
             if self.config_path.exists():
                 data = json.loads(self.config_path.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    cfg.update(data)
+                if not isinstance(data, dict):
+                    raise ValueError("it does not hold a JSON object")
+                cfg.update(data)
         except Exception as e:
             print(f"[ServiceRequest] ⚠️ Could not read {self.config_path.name}: {e}")
             cfg["enabled"] = False
+            cfg["settings_error"] = f"{self.config_path.name} cannot be read ({type(e).__name__}: {e})"
         cfg["severities"] = [str(s).upper() for s in cfg.get("severities") or []]
         return cfg
 
     @staticmethod
     def config_problem(cfg: Dict[str, Any]) -> Optional[str]:
+        if cfg.get("settings_error"):
+            return cfg["settings_error"]
         if not cfg.get("enabled"):
             return "disabled"
         for key in ("url", "enterprise_code", "property_id"):
             if not str(cfg.get(key) or "").strip():
                 return f"{key} is empty in config/service_request.json"
+        for key in NUMBER_SETTINGS:
+            try:
+                float(cfg.get(key) or 0)
+            except (TypeError, ValueError):
+                return f"{key} is not a number in {SERVICE_REQUEST_CONFIG_PATH.name}"
         return None
+
+    def check_settings(self) -> None:
+        """Writes a problem of the settings to the error log, once for each new one."""
+        try:
+            problem = self.config_problem(self.load_config())
+        except Exception as e:
+            problem = f"{self.config_path.name} cannot be used ({type(e).__name__}: {e})"
+        if problem == "disabled":
+            problem = None
+        if problem and problem != self._settings_problem:
+            print(f"[ServiceRequest] ❌ No request can be raised: {problem}")
+            self._log_error(f"Service requests cannot be raised: {problem}",
+                            "No alert gets a ticket in the facility-management system until this is corrected.")
+        self._settings_problem = problem
 
     def bucket_keys(self, cfg: Dict[str, Any]) -> Optional[Tuple[str, str]]:
         """The S3 key pair, when files are to go straight into the bucket; else None."""
@@ -257,12 +291,20 @@ class ServiceRequestNotifier:
             self._loop.call_soon_threadsafe(self.notify, dict(alert), clip, list(frames) if frames else None)
         except Exception as e:
             print(f"[ServiceRequest] ⚠️ Could not hand the alert to the sender: {type(e).__name__}: {e}")
+            if self._severity_wanted(alert, {"severities": DEFAULTS["severities"]}):
+                self._log_failure(alert, f"it could not be handed to the sender ({type(e).__name__}: {e})", wait=False)
 
     # ── Deciding what is sent ────────────────────────────────────────
 
+    @staticmethod
+    def _severity_wanted(alert: dict, cfg: Dict[str, Any]) -> bool:
+        """EXTREME is worse than HIGH: it is wanted wherever HIGH is."""
+        severity = str(alert.get("severity") or "").upper()
+        return severity in cfg["severities"] or (severity == "EXTREME" and "HIGH" in cfg["severities"])
+
     def should_send(self, alert: dict, cfg: Dict[str, Any], now: Optional[float] = None) -> bool:
         now = time.time() if now is None else now
-        if str(alert.get("severity") or "").upper() not in cfg["severities"]:
+        if not self._severity_wanted(alert, cfg):
             return False
         if str(alert.get("activity") or "") == "MANUAL_TEST":
             return False
@@ -281,17 +323,25 @@ class ServiceRequestNotifier:
         """
         try:
             cfg = self.load_config()
-            if self.config_problem(cfg) is not None:
+            problem = self.config_problem(cfg)
+            if problem is not None:
+                if (problem != "disabled" and self._severity_wanted(alert, cfg) and not alert.get("is_followup")
+                        and str(alert.get("activity") or "") != "MANUAL_TEST"):
+                    self._log_failure(alert, problem)
                 return False
             now = time.time()
             cam = str(alert.get("cam") or "")
             if cam in self._held:
                 return self._second_look(cam, alert, cfg, now)
             if not self.should_send(alert, cfg, now):
+                self._note_cooldown(cam, alert, cfg, now)
                 return False
-            pictures = self.spaced(frames or [], alert.get("labels") or [], int(cfg.get("pictures") or 1))
+            count = int(cfg.get("pictures") or 1)
+            pictures = self.spaced(frames or [], alert.get("labels") or [], count)
             if len(pictures) > 1:
                 alert = dict(alert, pictures=pictures)
+            elif count <= 1 and cfg.get("single_picture") == "latest" and any(frames or []):
+                alert = dict(alert, thumbnail_b64=[f for f in frames if f][-1])
             wait = float(cfg.get("confirm_wait_sec") or 0)
             if wait > 0:
                 self._hold(cam, alert, clip_task, cfg, wait)
@@ -301,7 +351,17 @@ class ServiceRequestNotifier:
             return True
         except Exception as e:
             print(f"[ServiceRequest] ⚠️ notify failed: {type(e).__name__}: {e}")
+            if self._severity_wanted(alert, {"severities": DEFAULTS["severities"]}):
+                self._log_failure(alert, f"{type(e).__name__}: {e}")
             return False
+
+    def _note_cooldown(self, cam: str, alert: dict, cfg: Dict[str, Any], now: float) -> None:
+        """One log line for an incident that gets no request only because its camera had one just before."""
+        if (alert.get("is_followup") or not self._severity_wanted(alert, cfg) or str(alert.get("activity") or "") == "MANUAL_TEST"
+                or alert.get("incident_id") in self._sent_incidents):
+            return
+        print(f"[ServiceRequest] ⏭ No request for {cam}: the last one was {now - self._last_sent.get(cam, 0.0):.0f} s ago "
+              f"(cooldown_sec {float(cfg.get('cooldown_sec') or 0):g}); left out: {alert.get('severity')} alert {alert.get('id')}")
 
     def _mark_sent(self, alert: dict, now: float, also: Optional[dict] = None) -> None:
         self._last_sent[str(alert.get("cam") or "")] = now
@@ -334,7 +394,7 @@ class ServiceRequestNotifier:
         held = self._held[cam]
         first = held["alert"]
         severity = str(alert.get("severity") or "").upper()
-        if (severity in cfg["severities"] or severity == "EXTREME") and str(alert.get("activity") or "") != "MANUAL_TEST":
+        if self._severity_wanted(alert, cfg) and str(alert.get("activity") or "") != "MANUAL_TEST":
             gap = max(0.0, float(alert.get("ts") or now) - float(first.get("ts") or now))
             seen = re.sub(r"\s+", " ", str(alert.get("observation") or "")).strip()
             self._release(cam, cfg, now, f"Second check {gap:.0f} s later: {seen}" if seen else "", alert)
@@ -395,11 +455,13 @@ class ServiceRequestNotifier:
             final = self._final(key, result)
             if final:
                 self._forget(key)
-            elif result.get("status") != NO_ANSWER:
-                self._going_out(key, False)                  # answered or never left: nothing to look up
+            else:
+                self._note_answer(key, result.get("status"), cfg)
             if not result.get("sent"):
                 then = "" if final else (" It is checked against the system's list and sent once more only if it is missing."
                                          if result.get("status") == NO_ANSWER
+                                         else f" It is kept for {float(cfg['resend_hours']):g} hours and sent again only while the system's list does not show it."
+                                         if self._maybe_raised(result.get("status"), cfg)
                                          else f" It is kept and sent again for {float(cfg['resend_hours']):g} hours.")
                 self._log_failure(alert, f"HTTP {result.get('status')}: {str(result.get('response'))[:300]}", then)
         except Exception as e:
@@ -448,6 +510,11 @@ class ServiceRequestNotifier:
         self._write_pending(others + [{"alert": kept, "clip_path": str(clip_path) if clip_path else None, "until": until,
                                        "going_out": going_out}])
 
+    @staticmethod
+    def _maybe_raised(status: Any, cfg: Dict[str, Any]) -> bool:
+        """True when the system may hold the request although it did not say so, and its list can tell."""
+        return status == NO_ANSWER or (status in MAYBE_RAISED and bool(str(cfg.get("lookup_url") or "").strip()))
+
     def _final(self, key: str, result: Dict[str, Any]) -> bool:
         """True when a request is finished with: raised, refused as such, or unanswered for the last allowed time."""
         if result.get("sent") or result.get("status") in REFUSED_FOR_GOOD:
@@ -471,7 +538,17 @@ class ServiceRequestNotifier:
                 item["going_out"] = going_out
         self._write_pending(items)
 
+    def _note_answer(self, key: str, status: Any, cfg: Dict[str, Any]) -> None:
+        """After a send that did not finish the request: is it to be looked up before the next one?"""
+        if not self._maybe_raised(status, cfg):
+            self._going_out(key, False)                      # refused or never left: nothing to look up
+        if status in MAYBE_RAISED and self._maybe_raised(status, cfg):
+            self._ask_first.add(key)
+        else:
+            self._ask_first.discard(key)
+
     def _forget(self, key: str) -> None:
+        self._ask_first.discard(key)
         self._write_pending([x for x in self._pending() if str(x["alert"].get("id")) != key])
 
     async def resend_pending(self) -> int:
@@ -505,6 +582,8 @@ class ServiceRequestNotifier:
                                          "notes": ["no answer when it was sent; found in the system's list afterwards"],
                                          "sent": True, "status": 200, "response": json.dumps({"SRId": found})})
                     continue
+                if found is None and key in self._ask_first and float(item["until"]) - time.time() > self._resend_wait():
+                    continue        # the list cannot be asked now: wait for it, but not past the last pass
             self._going_out(key, True)
             result = await asyncio.to_thread(self.submit, alert, dict(cfg, retry_now=False), _stored_clip(item.get("clip_path")),
                                              record_failure=False)
@@ -515,8 +594,8 @@ class ServiceRequestNotifier:
                 sent += bool(result.get("sent"))
                 if not result.get("sent"):
                     self._log_failure(alert, f"HTTP {status}: {str(result.get('response'))[:300]}")
-            elif status != NO_ANSWER:
-                self._going_out(key, False)
+            else:
+                self._note_answer(key, status, cfg)
             if status == NO_ANSWER or (not final and (status == 429 or not 400 <= status < 500)):
                 break
         return sent
@@ -530,34 +609,40 @@ class ServiceRequestNotifier:
 
     async def resend_loop(self) -> None:
         while True:
+            await asyncio.to_thread(self.check_settings)
             await asyncio.sleep(self._resend_wait())
             try:
                 await self.resend_pending()
             except Exception as e:
                 print(f"[ServiceRequest] ⚠️ Sending kept requests again failed: {type(e).__name__}: {e}")
 
+    @classmethod
+    def _log_failure(cls, alert: dict, why: str, then: str = "", wait: bool = True) -> None:
+        """A ticket that was not raised goes to the error log, so it is seen without reading this service's own file."""
+        cls._log_error(
+            f"Service request for the {alert.get('severity')} alert {alert.get('event_id') or alert.get('id')} was not raised: {why}{then}",
+            "The facility-management system has no ticket for this alert. Mail and dashboard are not affected.",
+            camera=alert.get("cam"), wait=wait)
+
     @staticmethod
-    def _log_failure(alert: dict, why: str, then: str = "") -> None:
+    def _log_error(message: str, effect: str, camera: Optional[str] = None, wait: bool = True) -> None:
         """
-        A ticket that was not raised goes to the error log, so it is seen without reading this
-        service's own file. It is written from a plain thread: the error log also pushes each
-        entry to the dashboard when it is called on a running event loop, and that must never be
-        this sender's loop, because the dashboard's connections belong to the main one.
+        Written from a plain thread: the error log also pushes each entry to the dashboard when it
+        is called on a running event loop, and that must never be this sender's loop, because the
+        dashboard's connections belong to the main one.
         """
         def write() -> None:
             try:
-                error_tracker.capture_error(
-                    f"Service request for the {alert.get('severity')} alert {alert.get('event_id') or alert.get('id')} was not raised: {why}{then}",
-                    component="ServiceRequest", function="submit", camera=alert.get("cam"),
-                    effect="The facility-management system has no ticket for this alert. Mail and dashboard are not affected.",
-                    error_type="ServiceRequestFailed")
+                error_tracker.capture_error(message, component="ServiceRequest", function="submit", camera=camera,
+                                            effect=effect, error_type="ServiceRequestFailed")
             except Exception:
                 pass
 
         try:
             writer = threading.Thread(target=write, name="service-request-log", daemon=True)
             writer.start()
-            writer.join(10)
+            if wait:
+                writer.join(10)
         except Exception:
             pass
 
@@ -594,6 +679,8 @@ class ServiceRequestNotifier:
         observation = re.sub(r"\s+", " ", str(alert.get("observation") or "")).strip() or "No description"
         if alert.get("second_check"):
             observation = f"{observation} {alert['second_check']}"
+        priorities = cfg.get("priority_map") or {}
+        priority = priorities.get(severity) or (priorities.get("HIGH") if severity == "EXTREME" else None) or severity.title()
         title = str(cfg["title"]).format(severity=severity, camera=cam, time=when[-8:])
         return {
             **(cfg.get("request_fields") or {}),
@@ -601,7 +688,7 @@ class ServiceRequestNotifier:
             "Description": f"{observation} (Camera {cam}, {when})",
             "EnterpriseCode": cfg["enterprise_code"],
             "PropertyId": cfg["property_id"],
-            "Priority": (cfg.get("priority_map") or {}).get(severity, severity.title()),
+            "Priority": priority,
             "DeviceType": cfg["device_type"],
             "Category": (cfg.get("camera_categories") or {}).get(cam) or cfg.get("category") or "",
             "BimIdentifier": (cfg.get("camera_bim_identifiers") or {}).get(cam) or cfg.get("bim_identifier") or "",
@@ -845,7 +932,8 @@ class ServiceRequestNotifier:
         multipart/form-data with the field ServeReqData and, when given, the picture file as
         (field, file name, bytes, content type). Errors before the request is out, and 429/5xx
         answers, are retried at once. A request that went out and got no answer is not: the
-        system may have raised it (see UNANSWERED_TRIES).
+        system may have raised it (see UNANSWERED_TRIES). Neither are the answers of MAYBE_RAISED
+        when the system's list can be asked, nor a 200 that does not confirm the request.
         """
         import requests
         body = json.dumps(payload, ensure_ascii=False)
@@ -859,6 +947,13 @@ class ServiceRequestNotifier:
             try:
                 resp = self._send(cfg, cfg["url"], files=files, timeout=HTTP_TIMEOUT_SEC)
                 status, text = resp.status_code, resp.text[:1000]
+                if 200 <= status < 300:
+                    number, problem = self._confirmation(resp.text, cfg)
+                    if problem:
+                        status, text = NO_ANSWER, f"the system answered HTTP {status} but {problem}: {text[:300]}"
+                        break
+                    if number and number not in text:       # the kept part of the answer ends before it
+                        text = f'"SRId":"{number}" | {text}'
             except requests.RequestException as e:
                 if self._went_out(e):
                     status, text = NO_ANSWER, f"no answer after the request went out ({type(e).__name__}); the system may have raised it"
@@ -870,9 +965,30 @@ class ServiceRequestNotifier:
                 if e.retry:
                     continue
                 break
-            if status < 500 and status != 429:
+            if (status < 500 and status != 429) or self._maybe_raised(status, cfg):
                 break
         return 200 <= status < 300, status, text
+
+    @staticmethod
+    def _confirmation(body: str, cfg: Dict[str, Any]) -> Tuple[str, str]:
+        """
+        (request number, problem) of a 2xx answer. With a number it is raised. Without one it is
+        not taken as raised when the answer says so itself, or when the system's list can tell.
+        """
+        try:
+            reply = json.loads(body)
+        except ValueError:
+            reply = None
+        fields = reply if isinstance(reply, dict) else {}
+        inner = fields.get("data") if isinstance(fields.get("data"), dict) else {}
+        number = str(fields.get("SRId") or inner.get("SRId") or "")
+        if number:
+            return number, ""
+        if str(fields.get("success")).lower() == "false" or str(fields.get("status")).lower() in ("error", "fail", "failed"):
+            return "", "said that it failed"
+        if str(cfg.get("lookup_url") or "").strip():
+            return "", "gave no request number"
+        return "", ""
 
     def raised_already(self, cfg: Dict[str, Any], alert: dict) -> Optional[str]:
         """
