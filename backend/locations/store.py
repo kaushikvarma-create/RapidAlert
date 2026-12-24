@@ -10,8 +10,9 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
 
+from backend.locations.match import match
 from backend.locations.sheet import Location
 
 _BUSY_TIMEOUT_SEC = 10.0
@@ -124,6 +125,18 @@ class LocationStore:
                 db.execute("INSERT INTO camera_locations VALUES (?, ?, ?) ON CONFLICT(camera) DO UPDATE SET "
                            "location_id=excluded.location_id, set_at=excluded.set_at",
                            (camera, location_id, time.time()))
+
+    def fill(self, cameras: Iterable[str]) -> Dict[str, str]:
+        """Give each of these cameras that has no location the one its name belongs to, when that is beyond
+        doubt (match.py). Returns {camera: location name}. A location that was picked is never changed."""
+        with self._open(write=True) as db:
+            taken = {row["camera"] for row in db.execute("SELECT camera FROM camera_locations")}
+            names = {row["location_id"]: row["name"] for row in db.execute("SELECT location_id, name FROM locations")}
+            found = match([camera for camera in cameras if camera not in taken],
+                          [{"location_id": key, "name": name} for key, name in names.items()])
+            db.executemany("INSERT INTO camera_locations VALUES (?, ?, ?)",
+                           [(camera, location_id, time.time()) for camera, location_id in found.items()])
+        return {camera: names[location_id] for camera, location_id in found.items()}
 
     def remove(self, location_id: str) -> None:
         """Take one location off the list. Refused while a camera uses it."""

@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from backend.locations import sheet, template
+from backend.locations.match import match
 from backend.locations.router import build_router
 from backend.locations.sheet import Location, SheetError, read_locations
 from backend.locations.store import LocationError, LocationStore
@@ -200,16 +201,46 @@ def test_an_unknown_id_changes_no_camera(store):
     assert store.overview()["cameras"] == {}
 
 
+# ── matching cameras by name ─────────────────────────────────────
+
+SITE = [{"name": name, "location_id": str(number)} for number, name in enumerate((
+    "K 9th Floor Corridor", "K 19th Floor Corridor", "M 9th Floor Corridor", "K 901", "X_TK_B4_Z1_007_Parking Area",
+    "X_TK_B4_Z1_009_PUMP ROOM", "X_TM_B4_Z2_007_ParkingArea", "X_TM_B3_Z2_007_Parking Area", "X_TM_B3_Z2_008_PARKING AREA",
+    "Main Entry Gate", "K Ground Floor Lobby", "K 9th Floor Refuge Area", "X_CH_1F_Z7_002_LOBBY"))]
+
+
+@pytest.mark.parametrize("camera, place", [
+    ("K_BLOCK_9F", "K 9th Floor Corridor"), ("K_-BLOCK_9F_2", "K 9th Floor Corridor"), ("TOWER K 19F", "K 19th Floor Corridor"),
+    ("M_BLOCK_9F_CORR", "M 9th Floor Corridor"), ("K_BLOCK_9F_REFUGE", "K 9th Floor Refuge Area"),
+    ("B4_DRIVE_WAY_K_BLOCK_5", "X_TK_B4_Z1_007_Parking Area"), ("B4_DRIVEWAY_M_BLOCK_1", "X_TM_B4_Z2_007_ParkingArea"),
+    ("ENTRY_GATE", "Main Entry Gate"), ("K_BLOCK_GF_LOBBY", "K Ground Floor Lobby"),
+    ("B3_DRIVE_WAY_M_BLOCK_1", None),          # two parking areas fit
+    ("LOBBY", None), ("M_BLOCK_9F_REFUGE", None), ("K_BLOCK_20F", None), ("K_BLOCK", None), ("K_BLOCK_B4", None),
+    ("EXIT_GATE", None), ("Camera 01", None), ("IPCamera 31", None), ("901", None), ("", None),
+])
+def test_a_camera_is_matched_only_when_one_location_fits(camera, place):
+    found = match([camera], SITE).get(camera)
+    assert (SITE[int(found)]["name"] if found else None) == place
+
+
+def test_filling_leaves_picked_locations_alone(store):
+    store.merge([Location("A-1", "K 9th Floor Corridor"), Location("A-2", "Roof")], apply=True)
+    store.assign({"K_BLOCK_9F": "A-2"})
+    assert store.fill(["K_BLOCK_9F", "K_BLOCK_9F_2", "OTHER"]) == {"K_BLOCK_9F_2": "K 9th Floor Corridor"}
+    assert store.overview()["cameras"] == {"K_BLOCK_9F": "A-2", "K_BLOCK_9F_2": "A-1"}
+    assert store.fill(["K_BLOCK_9F_2", "OTHER"]) == {}
+
+
 # ── the routes ───────────────────────────────────────────────────
 
 @pytest.fixture
 def web(store):
-    faults = []
+    faults, names = [], ["CAM_1", "CAM_2"]
     app = FastAPI()
-    app.include_router(build_router(store, lambda: "admin", lambda: ["CAM_1", "CAM_2"],
+    app.include_router(build_router(store, lambda: "admin", lambda: names,
                                     lambda error, effect: faults.append((error, effect))))
     client = TestClient(app)
-    client.faults = faults
+    client.faults, client.names = faults, names
     return client
 
 
@@ -225,6 +256,14 @@ def test_upload_check_save_and_assign(web):
     assert web.delete("/api/locations?location_id=A-1").status_code == 422
     assert web.post("/api/locations/cameras", json={"cameras": {"CAM_1": None}}).status_code == 200
     assert web.delete("/api/locations?location_id=A-1").status_code == 200
+
+
+def test_an_upload_matches_the_cameras(web):
+    data = (HEADER + "Lift 1,,,A-1\nCam 1 corridor,,,A-2\n").encode()
+    assert "matched" not in web.post("/api/locations/import", content=data).json()
+    web.names[:] = ["LIFT", "CAM_2"]
+    assert web.post("/api/locations/import?apply=true", content=data).json()["matched"] == {"LIFT": "Lift 1"}
+    assert web.get("/api/locations").json()["cameras"] == {"LIFT": "A-1"}
 
 
 def test_a_file_with_a_problem_is_never_saved(web):

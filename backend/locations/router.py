@@ -58,6 +58,8 @@ def build_router(store: LocationStore, require_admin: Callable[..., Any], camera
             if not result.problems:
                 changes = run("The locations could not be saved", store.merge, result.locations, apply)
                 answer.update(changes, applied=apply, warnings=result.warnings + changes["warnings"])
+                if apply:
+                    answer["matched"] = run("The cameras could not be matched", lambda: store.fill(camera_names()))
             return answer
 
         return await asyncio.to_thread(work)

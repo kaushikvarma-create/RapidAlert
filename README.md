@@ -356,7 +356,7 @@ An address typed in the dashboard may carry the login as usual; when it is the o
 
 **Locations** (`backend/locations/`, dashboard: *Locations*):
 * The official list of site locations is uploaded as an Excel (`.xlsx`) or CSV file with the columns `LocationName`, `LocationType`, `Description` and `LocationID`; *Download model Excel* gives an empty file in that form. The page shows what would change before anything is saved. A location is known by its ID; an upload adds and updates, it never removes.
-* Each camera can be given one location, in the *Cameras* tab or while adding it from a scan. The list and the assignments are in `data/locations.db`. They are not sent with tickets yet.
+* After an upload, and when a camera is added, a camera without a location gets the one its name belongs to (tower, floor or basement, and the words of the name; `match.py`), only when exactly one fits. It can also be picked by hand, in the *Cameras* tab or while adding it from a scan; a picked location is never changed by an upload. The list and the assignments are in `data/locations.db`. They are not sent with tickets yet.
 
 ---
 

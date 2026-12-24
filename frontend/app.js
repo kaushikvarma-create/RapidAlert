@@ -3714,6 +3714,7 @@ const App = {
     document.getElementById('new-cam-url').value  = '';
     if (document.getElementById('new-cam-ctx')) document.getElementById('new-cam-ctx').value = '';
     this._showToast(`Camera "${name}" added`, 'ok');
+    this._locLoad().catch(e => console.error('Locations:', e));
   },
 
   async _fetchVLMEndpoints() {
@@ -3919,6 +3920,10 @@ const App = {
     return wanted ? this._loc.ids.get(wanted) : null;
   },
 
+  _locCamerasWithout() {
+    return Object.keys(this.cameras).filter(cam => !this._loc.cameras[cam]);
+  },
+
   _locLabel(id) { return (id && this._loc.labels.get(id)) || ''; },
 
   async _locLoad() {
@@ -4007,8 +4012,10 @@ const App = {
       if (!res.ok || !body) throw new Error(this._scanErrorText(body, res.status));
       if (body.applied) {
         this._locClearPreview();
-        this._locStatus(`Saved: ${body.added.length} added, ${body.changed.length} changed.`, 'ok');
+        const matched = Object.keys(body.matched || {}).length;
         await this._locLoad();
+        const open = this._locCamerasWithout().length;
+        this._locStatus(`Saved: ${body.added.length} added, ${body.changed.length} changed. ${matched} cameras matched by name${open ? `, ${open} have no location yet` : ''}.`, 'ok');
       } else {
         this._locRenderPreview(body);
       }
@@ -5004,6 +5011,8 @@ const App = {
       if (tally.exists) parts.push(`${tally.exists} already there`);
       if (tally.failed) parts.push(`${tally.failed} not added (see the rows)`);
       const locationFault = await this._scanSaveLocations();
+      // The server matched the others by name; show what it found.
+      if (tally.added && this._loc.list.length) await this._locLoad().catch(e => console.error('Locations:', e));
       if (locationFault) parts.push(`locations not saved (${locationFault}); set them in the Cameras tab`);
       this._scanSetStatus(parts.join(', ') + '.', tally.failed || locationFault ? 'err' : 'ok');
       this._toast(parts.join(', '));

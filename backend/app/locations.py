@@ -22,6 +22,13 @@ class Locations:
     def report(self, error: Exception, effect: str) -> None:
         error_tracker.capture_exception(error, component="Locations", effect=effect, severity="ERROR")
 
+    def cameras_added(self, names: List[str]) -> None:
+        """New cameras get the location their name belongs to, when that is beyond doubt."""
+        try:
+            self.store.fill(names)
+        except Exception as e:            # they are added already; a location can be picked by hand
+            self.report(e, f"The location of {len(names)} new camera(s) could not be looked up")
+
     def forget_camera(self, name: str) -> None:
         """A removed camera leaves no location behind for a later camera of the same name."""
         try:

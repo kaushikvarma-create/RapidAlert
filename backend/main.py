@@ -629,8 +629,11 @@ def api_get_drifts():
 
 @app.post("/api/cameras", dependencies=[Depends(require_admin)])
 async def api_upsert_camera(cam: CameraBody):
+    is_new = camera_manager.get_cam(cam.name) is None
     camera_manager.update_camera(cam.model_dump())
     _persist_cameras()
+    if is_new:
+        await asyncio.to_thread(locations.cameras_added, [cam.name])
     await ws_manager.broadcast({
         "type": "cameras",
         "data": camera_manager.get_config(),
@@ -1248,6 +1251,7 @@ async def _scanner_add_cameras(requests: List[dict]) -> List[dict]:
     )
     if added:
         _persist_cameras()
+        await asyncio.to_thread(locations.cameras_added, [o["name"] for o in outcomes if o["status"] == "added"])
         await ws_manager.broadcast({
             "type": "cameras",
             "data": camera_manager.get_config(),
