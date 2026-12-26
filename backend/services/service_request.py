@@ -13,7 +13,8 @@ WHAT IS SENT, for an alert of the configured severities (HIGH by default):
   2. The request: one multipart form field, "ServeReqData", holding the JSON
          {"Title", "Description", "EnterpriseCode", "PropertyId", "Priority", "DeviceType",
           "Category", "BimIdentifier", "CDATE", "ImageUrl": [...], "videoUrl": [...]}
-     plus the fixed "request_fields" of the settings. CDATE is the time of the alert in ms.
+     plus the fixed "request_fields" of the settings. CDATE (in ms) and the time in the text are
+     when the newest frame of the look was taken, not when the model had finished with it.
      With "picture_field" set, a picture file goes in the same form under that name: the
      system stores it on the ticket, and that copy is the one its own page shows. With several
      pictures it is one sheet of them side by side, kept under "max_request_bytes".
@@ -118,6 +119,7 @@ REFUSED_FOR_GOOD = (400, 413, 422)     # the request itself is not accepted; sen
 # the same ticket many times, and never sending again could lose it.
 NO_ANSWER = -1
 UNANSWERED_TRIES = 2
+MAX_LOOK_SEC = 900                     # a frame said to be older than this is not believed; the alert's own time is used
 # Answers that can come after the system has stored the request. Where its list can be asked, such
 # a request is not repeated at once; it is looked up before every further try.
 MAYBE_RAISED = (500, 502, 504)
@@ -315,6 +317,20 @@ class ServiceRequestNotifier:
         cam = str(alert.get("cam") or "")
         return not (cooldown > 0 and now - self._last_sent.get(cam, 0.0) < cooldown)
 
+    @staticmethod
+    def _at_capture(alert: dict) -> dict:
+        """
+        The alert with the time its newest frame was taken ("seen_at") as its time. The alert's own
+        time is when the model had finished, some 10 to 25 s after what the picture shows.
+        """
+        try:
+            seen = float(alert["seen_at"])
+            if not 0 <= float(alert.get("ts") or time.time()) - seen <= MAX_LOOK_SEC:
+                return alert
+        except (KeyError, TypeError, ValueError):
+            return alert
+        return dict(alert, ts=seen, timestamp=time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(seen)))
+
     def notify(self, alert: dict, clip_task: Optional[Any] = None, frames: Optional[List[str]] = None) -> bool:
         """
         Decides what happens with one alert, given the frames the model was shown for it (base64
@@ -330,6 +346,7 @@ class ServiceRequestNotifier:
                     self._log_failure(alert, problem)
                 return False
             now = time.time()
+            alert = self._at_capture(alert)
             cam = str(alert.get("cam") or "")
             if cam in self._held:
                 return self._second_look(cam, alert, cfg, now)

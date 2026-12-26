@@ -650,7 +650,9 @@ class DeadlineScheduler:
         if alert:
             # Ticket in the facility-management system (off unless config/service_request.json
             # enables it). post() only hands the alert to the sender's own thread and returns.
-            service_request.post(alert, clip_task, frames_b64)
+            # seen_at: when the newest frame of this look was taken, which is the time of the ticket.
+            service_request.post(dict(alert, seen_at=frame_timestamps[-1]) if frame_timestamps else alert,
+                                 clip_task, frames_b64)
 
         # Persist to SQLite
         if self.storage:

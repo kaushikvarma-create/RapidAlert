@@ -1235,3 +1235,27 @@ def test_incident_left_out_by_the_cooldown_is_noted_once(tmp_path, capsys):
                  recheck("HIGH", id="EVT-8", incident_id="INC-7"), alert(id="EVT-9", incident_id="INC-9", severity="LOW"))
     noted = [line for line in capsys.readouterr().out.splitlines() if "⏭" in line]
     assert len(n.posts) == 1 and len(noted) == 1 and "EVT-7" in noted[0] and "cooldown_sec 600" in noted[0]
+
+
+def test_ticket_has_the_time_its_picture_was_taken_not_when_the_model_finished(tmp_path):
+    import time
+    n = make(tmp_path, confirm_wait_sec=30)
+    done = 1789899300.0
+
+    async def run():
+        n.notify(alert(ts=done, seen_at=done - 17.5))
+        assert n._pending()[0]["alert"]["ts"] == done - 17.5 and "seen_at" not in n._pending()[0]["alert"]
+        n.notify(recheck("HIGH", ts=done + 30, seen_at=done + 12.5))
+        await settle(n)
+
+    asyncio.run(run())
+    shown = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(done - 17.5))
+    assert n.posts[0]["CDATE"] == int((done - 17.5) * 1000) and n.posts[0]["Description"].endswith(f", {shown})")
+    assert "Second check 30 s later" in n.posts[0]["Description"]
+
+
+@pytest.mark.parametrize("seen_at", [None, "soon", 1789899300.959 + 5, 1789899300.959 - 3600])
+def test_a_capture_time_that_cannot_be_right_leaves_the_time_of_the_alert(tmp_path, seen_at):
+    n = make(tmp_path)
+    raise_alerts(n, alert(seen_at=seen_at))
+    assert n.posts[0]["CDATE"] == 1789899300959 and "2026-09-20 15:45:00" in n.posts[0]["Description"]
