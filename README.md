@@ -374,6 +374,8 @@ The rule is checked every 10 seconds. "Ethernet has internet" is NetworkManager'
 
 `sudo ./scripts/setup_network_identity.sh [COUNTRY]` (run once) sets the Wi-Fi country code, so 5 GHz networks appear in scans, and publishes the name **`clove.local`** on the local network.
 
+**Time for the recorders** (`backend/ops/time_server.py`): recorders without internet take their time from this machine, so the time printed in the pictures is right. RapidAlert answers standard NTP questions on UDP port 10123, from private networks only, and only while the Thor's own clock is in step with the internet. On each recorder: time mode *NTP*, server = the Thor's address, custom port `10123`, every 60 minutes, and time sync switched on for its cameras. If the Thor's address changes, the recorders need the new one.
+
 ---
 
 ## 🛡️ Watchdog and Email Alerts

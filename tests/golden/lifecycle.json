@@ -17,6 +17,7 @@
     {"call": "_config_sync_loop", "how": "task", "kept_in": "_bg_tasks"},
     {"call": "metrics_loop", "how": "task", "kept_in": "_bg_tasks"},
     {"call": "network_service.start_watchdog", "how": "await"},
+    {"call": "time_server.start", "how": "call"},
     {"call": "config_manager.get", "how": "call"},
     {"call": "print", "how": "call"}
   ],
@@ -30,6 +31,7 @@
     {"call": "reporting_service.stop", "how": "call"},
     {"call": "mediamtx_service.stop", "how": "call"},
     {"call": "network_service.stop_watchdog", "how": "call"},
+    {"call": "time_server.stop", "how": "call"},
     {"call": "task.cancel", "how": "call", "for_each": "_bg_tasks"},
     {"call": "scene_trigger.stop", "how": "call"},
     {"call": "scheduler.stop", "how": "await"},
