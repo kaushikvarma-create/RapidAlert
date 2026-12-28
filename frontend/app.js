@@ -3612,14 +3612,16 @@ const App = {
   async _apiCheck(res, what) {
     if (res && res.ok) return;
     let reason = res ? `server said ${res.status}` : 'no response';
-    try { const d = await res.json(); if (d && d.detail) reason = d.detail; } catch { /* keep status */ }
-    throw new Error(`${what}: ${reason}`);
+    let duplicate = null;
+    try { const d = await res.json(); if (d && d.detail) reason = d.detail; duplicate = d?.duplicate || null; } catch { /* keep status */ }
+    throw Object.assign(new Error(`${what}: ${reason}`), { duplicate });
   },
 
-  async _apiUpsertCamera(cam) {
+  // isNew: only add. A camera that exists is then refused by the server instead of changed.
+  async _apiUpsertCamera(cam, isNew = false) {
     let res;
     try {
-      res = await this._authFetch('/api/cameras', {
+      res = await this._authFetch(isNew ? '/api/cameras?new=true' : '/api/cameras', {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
         body:    JSON.stringify(cam),
@@ -3705,10 +3707,11 @@ const App = {
     const ctx = document.getElementById('new-cam-ctx')?.value.trim() || '';
     if (!name || !url) { this._showToast('Enter a name and RTSP URL', 'warn'); return; }
     try {
-      await this._apiUpsertCamera({ name, url, enabled: true, normal_context: ctx });
+      await this._apiUpsertCamera({ name, url, enabled: true, normal_context: ctx }, true);
     } catch (e) {
       // Keep what was typed so it can be retried.
-      this._showToast(e.message, 'err');
+      if (e.duplicate) this._showDuplicates([{ ...e.duplicate, name }]);
+      else this._showToast(e.message, 'err');
       return;
     }
     document.getElementById('new-cam-name').value = '';
@@ -3716,6 +3719,26 @@ const App = {
     if (document.getElementById('new-cam-ctx')) document.getElementById('new-cam-ctx').value = '';
     this._showToast(`Camera "${name}" added`, 'ok');
     this._locLoad().catch(e => console.error('Locations:', e));
+  },
+
+  // Cameras that were not added because they are there already: [{ name, camera, reason, detail }].
+  _showDuplicates(items) {
+    try {
+      window.DuplicateDialog.show(items, camera => this._pointAtCamera(camera));
+    } catch (e) {
+      console.error('Duplicate message:', e);
+      this._toast(items.length === 1 ? items[0].detail : `${items.length} cameras are already there`);
+    }
+  },
+
+  // Brings a camera's row of the table in Settings into view and marks it for a moment.
+  _pointAtCamera(name) {
+    document.querySelector('.stab[data-stab="cameras"]')?.click();
+    const row = [...document.querySelectorAll('#cam-table-body .btn-del')].find(b => b.dataset.cam === name)?.closest('tr');
+    if (!row) return;
+    row.scrollIntoView({ block: 'center' });
+    row.classList.add('is-pointed');
+    setTimeout(() => row.classList.remove('is-pointed'), 4000);
   },
 
   async _fetchVLMEndpoints() {
@@ -5119,6 +5142,10 @@ const App = {
       if (locationFault) parts.push(`locations not saved (${locationFault}); set them in the Cameras tab`);
       this._scanSetStatus(parts.join(', ') + '.', tally.failed || locationFault ? 'err' : 'ok');
       this._toast(parts.join(', '));
+      const twice = res.body.results.filter(r => r && (r.status === 'exists' || r.status === 'name_taken'))
+        .map(r => ({ name: this._scanText(r.name), camera: this._scanText(r.configured_as), detail: this._scanText(r.detail),
+                     reason: r.status === 'exists' ? 'stream' : 'name' }));
+      if (twice.length) this._showDuplicates(twice);
     }
     if (s.job) this._scanRenderResults(s.job, true);
     this._scanUpdateControls();

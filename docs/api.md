@@ -18,7 +18,7 @@ curl -s -X POST $RA/api/auth/login -H 'Content-Type: application/json' \
 
 Routes marked ✔ need `Authorization: Bearer <token>`. A token lasts 24 hours. Five failed logins within a minute lock that client out for a minute.
 
-Answers are JSON unless stated. Faults come as `{"detail": "..."}` with: `401` login missing or expired, `404` no such item, `409` a scan is already running, `413` file too large, `422` the request does not have the right form, `503` not ready.
+Answers are JSON unless stated. Faults come as `{"detail": "..."}` with: `401` login missing or expired, `404` no such item, `409` a scan is already running or the camera is already there, `413` file too large, `422` the request does not have the right form, `503` not ready.
 
 > [!WARNING]
 > The routes without ✔ answer anyone who can reach the dashboard. Three of them hold logins: `GET /api/cameras` and `GET /api/config` the camera login (inside the stream addresses), `GET /api/config` and `GET /api/network/status` the hotspot password. `GET /api/reports` and `GET /api/config` hold mail addresses. Keep the dashboard on a trusted network.
@@ -52,7 +52,7 @@ Answers are JSON unless stated. Faults come as `{"detail": "..."}` with: `401` l
 | Method | Path | Body or query | Answer | ✔ |
 | :--- | :--- | :--- | :--- | :---: |
 | `GET` | `/api/cameras` | | list of cameras with all settings | |
-| `POST` | `/api/cameras` | one camera, see below | `status`, `cameras` | ✔ |
+| `POST` | `/api/cameras` | one camera, see below; `new` (false) | `status`, `cameras`; `409` with `duplicate` | ✔ |
 | `POST` | `/api/cameras/batch` | a list of cameras | as above | ✔ |
 | `DELETE` | `/api/cameras/{name}` | | `status` | ✔ |
 | `POST` | `/api/cameras/validate-context` | `name`, `normal_context`, `severe_incidents`, `low_incidents`, `night_context_enabled`, `night_context` | what the model finds contradictory; uses the model | ✔ |
@@ -66,6 +66,8 @@ Answers are JSON unless stated. Faults come as `{"detail": "..."}` with: `401` l
 | `GET` | `/api/drifts` | | scene-change score per camera | |
 
 A camera: `name` (required), `url`, `enabled`, `normal_context`, `night_context_enabled`, `night_context`, `severe_incidents`, `low_incidents`, `priority`, `major_threshold`, `minor_threshold`, `heartbeat_sec`. Saving a camera replaces all of its settings, so send every field, not only the changed one.
+
+No camera can be there twice. An address that is already a camera (also its second stream) and a name too close to another one are answered with `409` and `duplicate`: `reason` (`stream` or `name`), `camera` (the one in the way), `detail`. Nothing is saved then, for `batch` nothing of the list. With `new=true` a name in use is refused too; without it, it means "change that camera".
 
 ### Checks, alerts and clips
 

@@ -200,15 +200,20 @@ class _CameraBook:
 
     def record(self, name: str, host: str, port: int, path: str) -> None:
         self._record_name(name)
-        self._streams.setdefault(naming.stream_key(host, port, path), name)
+        self._streams.setdefault(naming.camera_key(host, port, path), name)
 
     def stream_owner(self, host: str, port: int, path: str) -> Optional[str]:
         """Name of the camera that already uses this stream."""
-        return self._streams.get(naming.stream_key(host, port, path))
+        return self._streams.get(naming.camera_key(host, port, path))
 
     def host_owner(self, host: object) -> Optional[str]:
         """Name of a configured camera whose stream is taken from this address (the camera's own address)."""
         return self._hosts.get(host.strip().strip("[]").casefold()) if isinstance(host, str) and host else None
+
+    def name_owner(self, name: str) -> Optional[str]:
+        """The camera that has this name, or one too close to it."""
+        same = self._names.get(name.casefold())
+        return same if same is not None or self._name_key is None else self._keys.get(self._name_key(name))
 
     def name_clash(self, name: str) -> Optional[str]:
         """A sentence when the name cannot be used because of another camera, else None."""
@@ -220,6 +225,24 @@ class _CameraBook:
             return (f"The name is too close to the camera '{close}': the two would share one live-view "
                     "address. Change the name and add again.")
         return None
+
+
+def find_clash(name: str, url: object, camera_configs: Iterable[Mapping[str, Any]],
+               name_key: Optional[Callable[[str], str]] = None) -> Optional[Dict[str, str]]:
+    """Why a camera of this name and address cannot stand next to the given ones, or None.
+
+    {"reason": "stream" | "name", "camera": the camera in the way, "detail": a sentence}. The same
+    rules as for a scanned camera, so a camera typed by hand cannot get past them.
+    """
+    book = _CameraBook(camera_configs, name_key)
+    parts = split_stream_address(url)
+    owner = book.stream_owner(parts["host"], parts["port"], parts["path"]) if parts else None
+    if owner is not None:
+        return {"reason": "stream", "camera": owner, "detail": f"This stream is already the camera '{owner}'."}
+    clash = book.name_clash(name)
+    if clash is not None:
+        return {"reason": "name", "camera": book.name_owner(name) or "", "detail": clash}
+    return None
 
 
 def _outcome(status: str, detail: str, name: str, configured_as: Optional[str] = None) -> AddOutcome:

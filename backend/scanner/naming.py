@@ -184,6 +184,9 @@ def fallback_name(prefix: Optional[str], channel_number: int, recorder_mark: str
 
 # ── Same stream or not ───────────────────────────────────────────
 
+_HIKVISION_CHANNEL = re.compile(r"^/(?:isapi/)?streaming/channels/(\d+)\d\d(?:\?.*)?$")
+
+
 def _normal_path(path: Optional[str]) -> str:
     """One spelling for a stream path however it was percent-encoded.
 
@@ -212,6 +215,22 @@ def stream_key(host: Optional[str], port: Any, path: Optional[str]) -> Tuple[str
     except (TypeError, ValueError):
         port_number = DEFAULT_RTSP_PORT
     return (_normal_host(host), port_number, _normal_path(path))
+
+
+def camera_key(host: Optional[str], port: Any, path: Optional[str]) -> Tuple[str, int, str]:
+    """As stream_key, but the main and the second stream of one recorder channel give the same key.
+
+    Hikvision writes them as Channels/101 and Channels/102, Dahua as subtype=0 and subtype=1. They
+    show the same camera, so adding the second one would watch it twice.
+    """
+    name, number, route = stream_key(host, port, path)
+    hikvision = _HIKVISION_CHANNEL.match(route)
+    if hikvision:
+        return name, number, f"/streaming/channels/{hikvision.group(1)}"
+    base, mark, query = route.partition("?")
+    if mark and base == "/cam/realmonitor":
+        route = base + "?" + "&".join(part for part in query.split("&") if not part.startswith("subtype="))
+    return name, number, route
 
 
 def same_stream(first: Tuple[Optional[str], Any, Optional[str]], second: Tuple[Optional[str], Any, Optional[str]]) -> bool:

@@ -26,7 +26,7 @@ os.environ.setdefault("PYTHONWARNINGS", "ignore:resource_tracker:UserWarning")
 
 from pydantic import BaseModel
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Query, Request, Depends, Body
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -95,6 +95,7 @@ from backend.scanner import Login as ScanLogin, ScanService, ScannerDeps, build_
 from backend.scanner.api import add_scanned_cameras, known_cameras as scanner_known_cameras
 from backend.app import lifecycle
 from backend.app.container import build_services
+from backend.app.camera_rules import CameraRules
 from backend.app.locations import Locations, build_locations_router
 from backend.app.lifecycle import PRODUCTION, ShutdownState
 from backend.app import readiness
@@ -243,6 +244,7 @@ services = build_services(
 sys_cfg = services.sys_cfg
 frame_store = services.frame_store
 camera_manager = services.camera_manager
+camera_rules = CameraRules(camera_manager.get_config, get_safe_cam_slug)
 vlm_pool = services.vlm_pool
 result_store = services.result_store
 alert_engine = services.alert_engine
@@ -628,7 +630,11 @@ def api_get_drifts():
 
 
 @app.post("/api/cameras", dependencies=[Depends(require_admin)])
-async def api_upsert_camera(cam: CameraBody):
+async def api_upsert_camera(cam: CameraBody, new: bool = Query(False)):
+    """Add or change a camera. new=true: only add, so a name in use is refused instead of changed."""
+    clash = camera_rules.refusal([cam.model_dump()], new=new)
+    if clash:
+        return JSONResponse(status_code=409, content={"detail": clash["detail"], "duplicate": clash})
     is_new = camera_manager.get_cam(cam.name) is None
     camera_manager.update_camera(cam.model_dump())
     _persist_cameras()
@@ -678,6 +684,9 @@ async def api_validate_camera_context(payload: dict = Body(...)):
 
 @app.post("/api/cameras/batch", dependencies=[Depends(require_admin)])
 async def api_batch_update_cameras(cams: List[CameraBody]):
+    clash = camera_rules.refusal([cam.model_dump() for cam in cams])
+    if clash:                                   # nothing of the list is saved
+        return JSONResponse(status_code=409, content={"detail": clash["detail"], "duplicate": clash})
     for cam in cams:
         camera_manager.update_camera(cam.model_dump())
     _persist_cameras()
