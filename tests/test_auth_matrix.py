@@ -87,6 +87,8 @@ TARGET = {
     ("POST", "/api/locations/import"): ADMIN,
     ("POST", "/api/locations/cameras"): ADMIN,
     ("DELETE", "/api/locations"): ADMIN,
+    ("GET", "/api/mail/recipients"): ADMIN,
+    ("PUT", "/api/mail/recipients"): ADMIN,
     ("GET", "/api/network/status"): OPEN,
     ("POST", "/api/network/hotspot/start"): ADMIN,
     ("POST", "/api/network/hotspot/stop"): ADMIN,

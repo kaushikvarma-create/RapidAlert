@@ -97,6 +97,7 @@ from backend.app import lifecycle
 from backend.app.container import build_services
 from backend.app.camera_rules import CameraRules
 from backend.app.locations import Locations, build_locations_router
+from backend.app.mail_recipients import build_mail_recipients_router
 from backend.app.lifecycle import PRODUCTION, ShutdownState
 from backend.app import readiness
 
@@ -1286,6 +1287,7 @@ app.include_router(build_scanner_router(scan_service, require_admin, ScannerDeps
 
 locations = Locations(camera_manager)
 app.include_router(build_locations_router(locations.store, require_admin, locations.camera_names, locations.report))
+app.include_router(build_mail_recipients_router(require_admin))         # who gets the reports and the fault mails
 
 
 # ══════════════════════════════════════════════════════════════

@@ -125,6 +125,8 @@ Tickets, clips, WhatsApp, scanner limits and time sync have no route; they are s
 | `GET` | `/api/reports` | `limit` (50) | reports with mail status | |
 | `GET` | `/api/reports/{id}/pdf` | | the PDF | |
 | `GET` | `/api/reports/stats` | | schedule and storage; mail addresses only when logged in | |
+| `GET` | `/api/mail/recipients` | | the mail addresses in two groups: `reports` and `reports_and_logs` (each with the mails it does not get, `without`) | ✔ |
+| `PUT` | `/api/mail/recipients` | `{"reports": ["<address>"], "reports_and_logs": ["<address>"]}`, both complete lists | the same as `GET` | ✔ |
 | `POST` | `/api/reports/generate` | `shift_type` (`AUTO`, `DAY`, `NIGHT`, `CUSTOM`), `send_email` (**true**), `start_ts`, `end_ts` | builds a report now and mails it unless `send_email` is false | ✔ |
 
 ### Network

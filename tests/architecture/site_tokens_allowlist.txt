@@ -20,5 +20,4 @@ backend/services/watchdog_emailer.py | mail-address | 7
 frontend/app.js | IST | 5
 frontend/app.js | private-network-address | 4
 frontend/index.html | IST | 2
-frontend/index.html | mail-address | 4
 frontend/index.html | private-network-address | 5

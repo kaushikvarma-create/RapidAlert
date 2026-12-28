@@ -4442,8 +4442,22 @@ select.input option {
   font-size: 0.85rem;
 }
 
-
-
-
-
-
+/* Settings > Reports: who gets the mails (mail_recipients.js) */
+.mailr { margin-bottom: 18px; }
+.mailr-head { margin: 0 0 8px; font-size: 0.85rem; font-weight: 600; color: var(--text); }
+.mailr-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; }
+.mailr-column { display: flex; flex-direction: column; min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; }
+.mailr-title { margin: 0; font-size: 0.82rem; font-weight: 600; color: var(--text); }
+.mailr-about { margin: 2px 0 8px; font-size: 0.74rem; color: var(--text-2); }
+.mailr-list { flex: 1; margin: 0 0 10px; padding: 0; list-style: none; }
+.mailr-row { display: flex; align-items: center; gap: 6px; padding: 6px 0; border-top: 1px solid var(--border); }
+.mailr-row .btn-ghost { flex: none; padding: 4px 9px; font-size: 0.74rem; }
+.mailr-address { flex: 1; min-width: 0; font-size: 0.8rem; color: var(--text); overflow-wrap: anywhere; }
+.mailr-note, .mailr-none { font-size: 0.72rem; color: var(--text-2); }
+.mailr-none { padding: 6px 0; border-top: 1px solid var(--border); }
+.mailr-add { display: flex; gap: 6px; }
+.mailr-add .input { flex: 1; min-width: 0; }
+.mailr-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; margin-top: 12px; }
+.mailr-status { font-size: 0.78rem; color: var(--text-2); }
+.mailr-status.is-ok { color: var(--green); }
+.mailr-status.is-err { color: var(--red); }

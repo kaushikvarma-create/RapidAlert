@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dancing+Script:wght@600;700&family=Poppins:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" media="print" onload="this.media='all'" />
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dancing+Script:wght@600;700&family=Poppins:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" /></noscript>
-  <link rel="stylesheet" href="/style.css?v=89" />
+  <link rel="stylesheet" href="/style.css?v=90" />
   <script src="/hls.min.js" defer></script>
   <script>
     (function() {
@@ -881,9 +881,12 @@
         <div style="background: rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px;">
           <div style="font-size: 0.72rem; color: var(--text-3); text-transform: uppercase; font-weight: 700; letter-spacing: 0.5px;">📧 Email Dispatch</div>
           <div style="font-size: 0.85rem; font-weight: 600; color: #34d399; margin-top: 4px;">Gmail SMTP (Active)</div>
-          <div style="font-size: 0.72rem; color: var(--text-3); margin-top: 2px;" id="reports-recipients-list">pandalavacarji@gmail.com, reportsclove@gmail.com</div>
+          <div style="font-size: 0.72rem; color: var(--text-3); margin-top: 2px;">Addresses: see below</div>
         </div>
       </div>
+
+      <!-- Filled by mail_recipients.js; addresses are never set as HTML. -->
+      <div class="mailr" id="mail-recipients"></div>
 
       <!-- Reports History Table -->
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
@@ -1629,7 +1632,7 @@
           <button class="filter-chip chip-night" data-report-filter="NIGHT" id="rf-night">🌙 Night Shifts (18:00 – 06:00)</button>
         </div>
         <div class="reports-filter-right">
-          <span class="reports-recipients-note" id="reports-modal-recipients">Recipients: pandalavacarji@gmail.com, reportsclove@gmail.com</span>
+          <span class="reports-recipients-note" id="reports-modal-recipients">Recipients: —</span>
         </div>
       </div>
 
@@ -1647,6 +1650,7 @@
   <div class="toast-container" id="toast-container"></div>
 
   <script src="/duplicate_dialog.js?v=1"></script>
-  <script src="/app.js?v=99"></script>
+  <script src="/mail_recipients.js?v=1"></script>
+  <script src="/app.js?v=100"></script>
 </body>
 </html>

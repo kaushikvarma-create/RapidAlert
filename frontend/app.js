@@ -6004,6 +6004,20 @@ const App = {
     } catch (e) {}
   },
 
+  // The two columns of mail addresses are in mail_recipients.js; the rest of the tab works without it.
+  _openMailRecipients() {
+    try {
+      window.MailRecipients.open(document.getElementById('mail-recipients'), async (method, url, body) => {
+        const res = await this._scanRequest(method, url, body);
+        if (!res.ok || !res.body) throw new Error(this._scanErrorText(res.body, res.status));
+        if (method !== 'GET') this._fetchReportingStats();
+        return res.body;
+      });
+    } catch (e) {
+      console.error('Mail recipients:', e);
+    }
+  },
+
   async _generateReportNow() {
     const btns = [
       document.getElementById('btn-generate-report-now'),
@@ -6270,6 +6284,7 @@ const App = {
         if (btn.dataset.stab === 'reports') {
           this._fetchReports();
           this._fetchReportingStats();
+          this._openMailRecipients();
         }
         if (btn.dataset.stab === 'history') {
           this._loadHistory();
