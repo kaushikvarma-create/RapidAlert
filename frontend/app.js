@@ -898,7 +898,10 @@ const App = {
     }
     cardImg.onerror = () => {
       setTimeout(() => {
-        if (cardImg.isConnected && this._streamWanted(name)) {
+        // Firefox also reports an error when we clear the address ourselves (video took over, page
+        // changed). Only a stream that is still attached is retried, or it would run under the video.
+        const attached = (cardImg.getAttribute('src') || '').includes('/stream');
+        if (attached && cardImg.isConnected && this._streamWanted(name)) {
           cardImg.src = `${streamUrl}&retry=${Date.now()}`;
         }
       }, 1500);

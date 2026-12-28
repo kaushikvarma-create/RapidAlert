@@ -470,6 +470,26 @@ async function main() {
   await App._locOnCameraPick(yard.input);
   eq([yard.facts.textContent, yard.about.textContent], ['No location', ''], 'location taken away: the facts go');
 
+  // ── picture stream under the video ─────────────────────────────
+  // Firefox reports an error when a picture's address is cleared; that must not reopen the stream.
+  {
+    const img = new El('img'), eid = App._eid('Yard');
+    img.isConnected = true;
+    Object.defineProperty(img, 'src', { get() { return this.getAttribute('src') || ''; }, set(v) { this.setAttribute('src', v); } });
+    doc.byId.set(`cam-card-img-${eid}`, img);
+    const wanted = App._streamWanted;
+    App._streamWanted = () => true;
+    App._attachMjpegStream('Yard');
+    ok(img.src.includes('/stream'), 'the picture stream is attached');
+    img.onerror(); await runTimers(1500);
+    ok(img.src.includes('&retry='), 'a stream that broke is tried again');
+    App._detachDirectStream('Yard');
+    img.onerror(); await runTimers(1500);
+    eq(img.getAttribute('src'), null, 'a stream that was closed on purpose stays closed');
+    App._streamWanted = wanted;
+    doc.byId.delete(`cam-card-img-${eid}`);
+  }
+
   eq(consoleLog.errors, [], 'no error was logged by the page code');
 }
 
