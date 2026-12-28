@@ -374,7 +374,12 @@ The rule is checked every 10 seconds. "Ethernet has internet" is NetworkManager'
 
 `sudo ./scripts/setup_network_identity.sh [COUNTRY]` (run once) sets the Wi-Fi country code, so 5 GHz networks appear in scans, and publishes the name **`clove.local`** on the local network.
 
-**Time for the recorders** (`backend/ops/time_server.py`): recorders without internet take their time from this machine, so the time printed in the pictures is right. RapidAlert answers standard NTP questions on UDP port 10123, from private networks only, and only while the Thor's own clock is in step with the internet. On each recorder: time mode *NTP*, server = the Thor's address, custom port `10123`, every 60 minutes, and time sync switched on for its cameras. If the Thor's address changes, the recorders need the new one.
+**Time for the recorders** (`backend/ops/time_sync/`): recorders without internet take their time from this machine, so the time printed in the pictures is right. The devices are the ones the cameras are on; nothing names them anywhere else.
+* The Thor answers standard NTP questions from private networks, only while its own clock is in step with the internet.
+* Once an hour, and within half a minute after its own address, a camera's recorder or a setting changed, it reads the clock of every device and corrects the time server entered in those that already ask it. A device that uses another time server, or another machine that still answers, is never changed.
+* A clock that is off, a refused login (offered once, never repeated) and a port that cannot be opened go to the error log.
+* Settings, all optional and applied without a restart: `"time_sync": {"enabled": true, "port": 10123, "recorders": "follow", "check_every_min": 60, "warn_after_sec": 10}` in `config/system.json`. `recorders`: `follow` (as described), `all` (a device whose clock is set by hand is switched to this machine as well), `check` (nothing is ever changed on a device).
+* Makers: Hikvision (`vendors/hikvision.py`). Another maker is one more file there. Its cameras follow the recorder when time sync is on for the channel.
 
 ---
 

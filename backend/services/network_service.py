@@ -27,6 +27,7 @@ logger = logging.getLogger("RapidAlert.Network")
 
 
 class NetworkService:
+    HOTSPOT_DEFAULT_IP = "10.42.0.1"    # what NetworkManager gives a hotspot; shown while it is off
     CLIENT_RETRY_SEC = 300.0   # how often to retry a joined Wi-Fi network while on the hotspot
     # Ethernet counts as the internet uplink after this many consecutive good checks, and stops
     # counting after this many consecutive bad ones (one check per watchdog tick, 10s), so a
@@ -45,9 +46,11 @@ class NetworkService:
         self._eth_internet: Optional[bool] = None   # debounced: is Ethernet carrying internet?
         self._eth_internet_streak: int = 0
 
-        # Cached interface names (auto-detected if None)
-        self.eth_interface: str = "enP2p1s0"
-        self.wifi_interface: str = "wlP1p1s0"
+        # The interfaces named in the settings (network.ethernet_interface, network.wifi_interface),
+        # until _auto_detect_interfaces has seen what this machine really has.
+        net_cfg = getattr(config_manager.get(), "network", None) if config_manager else None
+        self.eth_interface: str = getattr(net_cfg, "ethernet_interface", "")
+        self.wifi_interface: str = getattr(net_cfg, "wifi_interface", "")
         self.hotspot_profile_name: str = "godofthunder"
 
         self._auto_detect_interfaces()
@@ -73,22 +76,18 @@ class NetworkService:
                 elif name.startswith(("en", "eth")):
                     eth_candidates.append(name)
 
-            if eth_candidates:
-                # Prefer enP2p1s0 if present, else first ethernet
-                if "enP2p1s0" in eth_candidates:
-                    self.eth_interface = "enP2p1s0"
-                else:
-                    self.eth_interface = eth_candidates[0]
-
-            if wifi_candidates:
-                if "wlP1p1s0" in wifi_candidates:
-                    self.wifi_interface = "wlP1p1s0"
-                else:
-                    self.wifi_interface = wifi_candidates[0]
+            self.eth_interface = self._pick(self.eth_interface, eth_candidates)
+            self.wifi_interface = self._pick(self.wifi_interface, wifi_candidates)
 
             logger.info(f"[Network] Detected interfaces — Ethernet: {self.eth_interface}, Wi-Fi: {self.wifi_interface}")
         except Exception as e:
             logger.warning(f"[Network] Failed to auto-detect interfaces: {e}")
+
+    def _pick(self, named: str, present: List[str]) -> str:
+        """The interface named in the settings when this machine has it, else one with a link, else the first."""
+        if named in present or not present:
+            return named
+        return next((name for name in sorted(present) if self._get_sysfs_carrier(name)), sorted(present)[0])
 
     def set_broadcaster(self, broadcaster):
         self.broadcast = broadcaster
@@ -220,6 +219,8 @@ class NetworkService:
         else:
             wifi_mode = "disconnected"
 
+        hotspot_ip = (wifi_info.get("ip") if is_hotspot_active else None) or self.HOTSPOT_DEFAULT_IP
+
         # Clients count on hotspot
         hotspot_clients = await self._get_connected_hotspot_clients() if is_hotspot_active else 0
 
@@ -229,7 +230,7 @@ class NetworkService:
         elif eth_connected:
             active_desc = f"Ethernet Active ({eth_info['ip']}) (Hotspot idle)"
         elif is_hotspot_active:
-            active_desc = f"Rescue AP Hotspot Online ('{hotspot_ssid}' on 10.42.0.1)"
+            active_desc = f"Rescue AP Hotspot Online ('{hotspot_ssid}' on {hotspot_ip})"
         elif is_client_connected:
             active_desc = f"Wi-Fi Client Connected to '{wifi_conn}' ({wifi_info['ip']})"
         else:
@@ -239,7 +240,7 @@ class NetworkService:
         if is_hotspot_active:
             access_urls.append({
                 "label": f"Direct Hotspot ({hotspot_ssid})",
-                "url": f"http://{wifi_info.get('ip') or '10.42.0.1'}:{self.dashboard_port}"
+                "url": f"http://{hotspot_ip}:{self.dashboard_port}"
             })
         if eth_info.get("ip"):
             access_urls.append({
@@ -284,9 +285,9 @@ class NetworkService:
                 "ssid": hotspot_ssid,
                 "password": hotspot_pwd,
                 "mode": hotspot_mode,
-                "ip": wifi_info.get("ip") or "10.42.0.1" if is_hotspot_active else "10.42.0.1",
+                "ip": hotspot_ip,
                 "clients_connected": hotspot_clients,
-                "access_url": f"http://10.42.0.1:{self.dashboard_port}",
+                "access_url": f"http://{hotspot_ip}:{self.dashboard_port}",
             },
             "access_urls": [u for u in access_urls if u],
         }
@@ -448,7 +449,7 @@ class NetworkService:
                 logger.error(f"[Network] Failed to activate hotspot: {err}")
                 return {"status": "error", "message": f"Failed to activate hotspot: {err}"}
 
-            logger.info(f"[Network] ✅ Hotspot '{target_ssid}' active on {self.wifi_interface} (IP: 10.42.0.1)")
+            logger.info(f"[Network] ✅ Hotspot '{target_ssid}' active on {self.wifi_interface}")
             status = await self.get_status()
             if self.broadcast:
                 await self.broadcast({"type": "network_status", "data": status})

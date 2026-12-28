@@ -88,7 +88,7 @@ def _build_production(_diag_cameras_online: Callable[[], str], _diag_shards_heal
     from backend.services.container_manager import container_manager
     from backend.services.mediamtx_service import mediamtx_service
     from backend.services.network_service import NetworkService
-    from backend.ops.time_server import TimeServer
+    from backend.app.time_sync import build_time_sync
 
     sys_cfg = config_manager.get()
     config_manager.finish_start()       # last good copy of config/system.json; a bad file is recorded
@@ -138,7 +138,7 @@ def _build_production(_diag_cameras_online: Callable[[], str], _diag_shards_heal
 
     diagnostics = Diagnostics(watchdog_emailer, cameras_online=_diag_cameras_online, shards_healthy=_diag_shards_healthy,
                               app_state=_app_state, log_error=error_tracker.capture_error)
-    time_server = TimeServer(log_error=error_tracker.capture_error)   # the recorders take their time from here
+    time_sync = build_time_sync(camera_manager)           # the recorders' clocks follow this machine's
     alert_engine.set_notifier(whatsapp_notifier.notify)   # HIGH alerts to WhatsApp, if config/whatsapp.json enables it
     error_tracker.set_broadcaster(ws_manager.broadcast)
     error_tracker.set_watchdog_emailer(watchdog_emailer)
@@ -187,7 +187,7 @@ def _build_production(_diag_cameras_online: Callable[[], str], _diag_shards_heal
         watchdog_emailer=watchdog_emailer,
         prompt_manager=prompt_manager,
         network_service=network_service,
-        time_server=time_server,
+        time_sync=time_sync,
         scheduler=scheduler,
         diagnostics=diagnostics,
         scene_trigger=scene_trigger,

@@ -11,7 +11,7 @@ backend/scanner/__main__.py | private-network-address | 5
 backend/scanner/models.py | private-network-address | 2
 backend/scanner/naming.py | private-network-address | 1
 backend/scanner/netinfo.py | private-network-address | 6
-backend/services/network_service.py | private-network-address | 6
+backend/services/network_service.py | private-network-address | 1
 backend/services/reporting_service.py | IST | 3
 backend/services/reporting_service.py | mail-address | 3
 backend/services/watchdog.py | IST | 4

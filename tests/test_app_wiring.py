@@ -64,7 +64,7 @@ IMPORTED = {
     "backend.services.container_manager": ["container_manager"],
     "backend.services.mediamtx_service": ["mediamtx_service"],
     "backend.services.network_service": ["NetworkService"],
-    "backend.ops.time_server": ["TimeServer"],
+    "backend.app.time_sync": ["build_time_sync"],
 }
 
 
@@ -138,7 +138,7 @@ EXPECTED_MANIFEST = [
     ["call", "Diagnostics", ["watchdog_emailer"], {"app_state": "<_app_state>", "cameras_online": "<_diag_cameras_online>",
                                                    "log_error": "error_tracker.capture_error",
                                                    "shards_healthy": "<_diag_shards_healthy>"}],
-    ["call", "TimeServer", [], {"log_error": "error_tracker.capture_error"}],
+    ["call", "build_time_sync", ["camera_manager"], {}],
     ["call", "alert_engine.set_notifier", ["whatsapp_notifier.notify"], {}],
     ["call", "error_tracker.set_broadcaster", ["ws_manager.broadcast"], {}],
     ["call", "error_tracker.set_watchdog_emailer", ["watchdog_emailer"], {}],
@@ -245,7 +245,7 @@ class Svc:
 
 ASYNC_METHODS = {"start", "stop", "watch_loop", "start_watchdog", "close_all"}
 SYNC_START_STOP = {"blackbox", "scene_trigger", "watchdog", "reporting_service", "diagnostics", "mediamtx_service",
-                   "camera_manager", "time_server"}
+                   "camera_manager", "time_sync"}
 
 
 class _SyncStartStop(Svc):
@@ -261,7 +261,7 @@ class _SyncStartStop(Svc):
 def _services(log: list, profile: str) -> types.SimpleNamespace:
     names = ["blackbox", "watchdog_emailer", "camera_manager", "vlm_pool", "scheduler", "scene_trigger", "watchdog",
              "reporting_service", "diagnostics", "mediamtx_service", "prompt_manager", "ws_manager", "network_service",
-             "config_manager", "time_server"]
+             "config_manager", "time_sync"]
     s = types.SimpleNamespace(profile=profile, home="<home>")
     for name in names:
         setattr(s, name, (_SyncStartStop if name in SYNC_START_STOP else Svc)(log, name))
@@ -333,7 +333,7 @@ def test_stop_list_order_equals_the_golden_and_is_not_the_reverse():
 
 def test_selftest_lists_touch_no_host_component():
     host = {"blackbox", "watchdog", "reporting_service", "diagnostics", "mediamtx_service", "network_service",
-            "metrics_loop", "time_server"}
+            "metrics_loop", "time_sync"}
     log: list = []
     _run_start(log, "selftest")
     asyncio.run(lifecycle.stop_all(_services(log, "selftest"), lifecycle.ShutdownState(), [_Task(log)], 0.0))

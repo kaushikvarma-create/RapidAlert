@@ -180,7 +180,7 @@ def build_selftest() -> Any:
         # not built in this profile (routes that need them answer with an error)
         reporting_service=None,
         network_service=None,
-        time_server=None,
+        time_sync=None,
         diagnostics=None,
         watchdog=None,
         blackbox=None,

@@ -53,7 +53,7 @@ async def start_production(s: Any, shutdown: ShutdownState, bg_tasks: List[async
     bg_tasks.append(asyncio.create_task(config_sync_loop()))
     bg_tasks.append(asyncio.create_task(s.metrics_loop(s.ws_manager.broadcast)))
     await s.network_service.start_watchdog(interval_sec=10.0)
-    s.time_server.start()          # the recorders' clocks follow this machine's
+    s.time_sync.start()            # the recorders' clocks follow this machine's
 
     port = s.config_manager.get().dashboard_port
     print(f"\n[RapidAlert] ✅ Dashboard → http://localhost:{port}\n")
@@ -72,7 +72,7 @@ async def stop_production(s: Any, shutdown: ShutdownState, bg_tasks: List[asynci
     s.reporting_service.stop()
     s.mediamtx_service.stop()
     s.network_service.stop_watchdog()
-    s.time_server.stop()
+    s.time_sync.stop()
     for task in bg_tasks:
         task.cancel()
     s.scene_trigger.stop()
@@ -84,7 +84,7 @@ async def stop_production(s: Any, shutdown: ShutdownState, bg_tasks: List[asynci
 
 # ── selftest (backend/app/profiles.py) ────────────────────────────
 # Only what the selftest builds: no black box, watchdog, report schedule, diagnostics, MediaMTX,
-# network service, time server or GPU metrics. Nothing here touches the host.
+# network service, time sync or GPU metrics. Nothing here touches the host.
 
 async def start_selftest(s: Any, shutdown: ShutdownState, bg_tasks: List[asyncio.Task],
                          config_sync_loop: Callable) -> float:

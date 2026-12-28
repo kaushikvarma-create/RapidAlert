@@ -19,7 +19,8 @@ from datetime import datetime, timedelta
 from typing import Optional, Dict, Any, List, Tuple
 
 from backend.core import env as env_file
-from backend.core.config import DATABASE_PATH, SYSTEM_CONFIG_PATH
+from backend.core.config import DATABASE_PATH, DEFAULT_DASHBOARD_PORT, SYSTEM_CONFIG_PATH
+from backend.core.net import dashboard_url
 from backend.core.settings import store as settings_store
 from backend.core.error_tracker import error_tracker
 
@@ -345,6 +346,10 @@ class WatchdogEmailer:
     def _get_sys_config(self) -> dict:
         # The file as written; a file that cannot be used gives its last good copy, else {} (as before).
         return settings_store.read_fresh(self.config_path)
+
+    def _dashboard_url(self) -> str:
+        """The dashboard's address on the site's network, as it is now: "localhost" would be the reader's own device."""
+        return dashboard_url(self._get_sys_config().get("dashboard_port") or DEFAULT_DASHBOARD_PORT)
 
     def get_diagnostic_recipients(self) -> list[str]:
         """Who gets the machine's status and diagnostic mails (boot report, AnyDesk, heat and power)."""
@@ -679,7 +684,7 @@ class WatchdogEmailer:
             {logs_html}
 
             <div style='margin-top: 20px; text-align: center;'>
-                <a href='http://localhost:7000' style='background: #0f172a; color: #ffffff; text-decoration: none; padding: 10px 20px; border-radius: 6px; font-size: 12px; font-weight: 700; display: inline-block;'>
+                <a href='{self._dashboard_url()}' style='background: #0f172a; color: #ffffff; text-decoration: none; padding: 10px 20px; border-radius: 6px; font-size: 12px; font-weight: 700; display: inline-block;'>
                     🖥️ Open The Sentry Dashboard
                 </a>
             </div>
@@ -708,7 +713,7 @@ class WatchdogEmailer:
             f"{footer_note}\n"
             f"Port: {port}\n"
             f"Uptime: {uptime_str}\n\n"
-            f"Review dashboard at http://localhost:7000"
+            f"Review dashboard at {self._dashboard_url()}"
         )
         msg.add_alternative(html_body, subtype="html")
 
@@ -780,7 +785,7 @@ class WatchdogEmailer:
         action_html = f"""
         <div style='margin-top: 14px; {action_box_style}'>
             {action_box_title}
-            <div style='{action_box_text_style}'>{remediation or 'Review system status or inspect the dashboard at http://localhost:7000.'}</div>
+            <div style='{action_box_text_style}'>{remediation or 'Review system status or inspect the dashboard at ' + self._dashboard_url() + '.'}</div>
         </div>
         """
 
@@ -815,7 +820,7 @@ class WatchdogEmailer:
             {stack_html}
 
             <div style='margin-top: 20px; text-align: center;'>
-                <a href='http://localhost:7000' style='background: #0f172a; color: #ffffff; text-decoration: none; padding: 10px 20px; border-radius: 6px; font-size: 12px; font-weight: 700; display: inline-block;'>
+                <a href='{self._dashboard_url()}' style='background: #0f172a; color: #ffffff; text-decoration: none; padding: 10px 20px; border-radius: 6px; font-size: 12px; font-weight: 700; display: inline-block;'>
                     🖥️ Open The Sentry Dashboard
                 </a>
             </div>
@@ -872,7 +877,7 @@ class WatchdogEmailer:
         <div style='padding: 20px 24px; font-size: 13px; color: #334155; line-height: 1.5;'>
             {message}
             <div style='margin-top: 16px; text-align: center;'>
-                <a href='http://localhost:7000' style='background: #047857; color: #ffffff; text-decoration: none; padding: 8px 18px; border-radius: 6px; font-size: 12px; font-weight: 700; display: inline-block;'>
+                <a href='{self._dashboard_url()}' style='background: #047857; color: #ffffff; text-decoration: none; padding: 8px 18px; border-radius: 6px; font-size: 12px; font-weight: 700; display: inline-block;'>
                     🖥️ Check System Status
                 </a>
             </div>
@@ -1154,7 +1159,7 @@ class WatchdogEmailer:
             </div>
 
             <div style='margin-top: 20px; text-align: center;'>
-                <a href='http://localhost:7000' style='background: #0f172a; color: #ffffff; text-decoration: none; padding: 10px 20px; border-radius: 6px; font-size: 12px; font-weight: 700; display: inline-block;'>
+                <a href='{self._dashboard_url()}' style='background: #0f172a; color: #ffffff; text-decoration: none; padding: 10px 20px; border-radius: 6px; font-size: 12px; font-weight: 700; display: inline-block;'>
                     🖥️ Open The Sentry Dashboard
                 </a>
             </div>

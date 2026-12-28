@@ -21,7 +21,6 @@ backend/services/diagnostics.py | gdm | 3
 backend/services/diagnostics.py | loginctl | 2
 backend/services/diagnostics.py | mig | 7
 backend/services/network_service.py | docker | 1
-backend/services/network_service.py | interface-name | 6
 backend/services/network_service.py | nmcli | 21
 backend/services/nvidia_ingest.py | mig | 22
 backend/services/nvidia_ingest.py | nv-decoder | 2
