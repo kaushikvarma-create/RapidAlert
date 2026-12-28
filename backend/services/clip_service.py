@@ -32,7 +32,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 import threading
 import time
@@ -43,6 +42,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from backend.core import env as env_file
 from backend.core.config import CLIPS_DIR, CONFIG_DIR
+from backend.services.video_encoder import FRAME_NAME, encode_jpegs
 
 CLIPS_CONFIG_PATH = CONFIG_DIR / "clips.json"
 VIDEO_DIR = CLIPS_DIR / "video"
@@ -242,23 +242,10 @@ class ClipService:
         tmp_out = tmp_dir / "out.mp4"
         try:
             for i, (_, jpeg) in enumerate(frames):
-                (tmp_dir / f"{i:05d}.jpg").write_bytes(jpeg)
-            # Software H.264 (x264): no GPU session, so it cannot disturb the model slices or the
-            # live-view encoder. yuv420p + faststart = plays in every browser and phone.
-            cmd = [
-                "gst-launch-1.0", "-q", "-e",
-                "multifilesrc", f"location={tmp_dir}/%05d.jpg", "index=0",
-                f"caps=image/jpeg,framerate={rate.numerator}/{rate.denominator}",
-                "!", "jpegdec", "!", "videoconvert", "!", "video/x-raw,format=I420",
-                "!", "x264enc", "speed-preset=veryfast", f"bitrate={int(cfg['bitrate_kbps'])}",
-                f"key-int-max={max(2, round(float(rate)) * 2)}",
-                "!", "video/x-h264,profile=main", "!", "h264parse",
-                "!", "mp4mux", "faststart=true", "!", "filesink", f"location={tmp_out}",
-            ]
-            proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=ENCODE_TIMEOUT_SEC)
-            if proc.returncode != 0 or not tmp_out.exists() or tmp_out.stat().st_size < 1000:
-                err = (proc.stderr or b"").decode("utf-8", "replace").strip().splitlines()
-                print(f"[Clips] ❌ Encoding {name} failed: {err[-1] if err else 'no output'}")
+                (tmp_dir / FRAME_NAME.format(i)).write_bytes(jpeg)
+            problem = encode_jpegs(tmp_dir, tmp_out, rate, cfg["bitrate_kbps"], ENCODE_TIMEOUT_SEC)
+            if problem:
+                print(f"[Clips] ❌ Encoding {name} failed: {problem}")
                 return None
             os.replace(tmp_out, target)
         finally:

@@ -41,7 +41,7 @@ CAMERA = "SELFTEST_CAM"
 # Programs the application starts in this profile, none of which reaches outside the process's own files: the
 # library lookup of ctypes (ldconfig -p), the CPU description a library reads (lscpu) and the encoder of an
 # alert's short clip (alert_engine -> clip_recorder). Any other process start fails the run.
-EXPECTED_PROGRAMS = frozenset({"ldconfig", "lscpu", "ffmpeg"})
+EXPECTED_PROGRAMS = frozenset({"ldconfig", "lscpu", "gst-launch-1.0"})
 DEFAULT_TIMEOUT_SEC = 240.0
 STOP_LIMIT_SEC = 5.0
 HEARTBEAT_NEVER_SEC = 1e9          # no routine check during the run: the one analysis is the trigger's

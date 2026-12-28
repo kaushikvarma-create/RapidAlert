@@ -49,6 +49,7 @@ SERVICES_TODAY: Dict[str, str] = {
     "scheduler.py":         "pipeline",          # pipeline/scheduler.py, stage.py, policy.py, followup.py
     "service_request.py":   "outputs.tickets",   # outputs/tickets/
     "storage.py":           "storage",           # storage/
+    "video_encoder.py":     "outputs.clips",     # outputs/clips/ (shared by the two clip modules)
     "vlm_client.py":        "inference",         # inference/pool.py, request.py, parser.py, audit.py
     "watchdog.py":          "ops",               # ops/watchdog/
     "watchdog_emailer.py":  "outputs.mail",      # outputs/mail/ (the run state goes to ops/run_state.py)

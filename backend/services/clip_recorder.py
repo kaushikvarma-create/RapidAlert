@@ -9,10 +9,10 @@ import asyncio
 import base64
 import os
 import shutil
-import subprocess
 import tempfile
 import threading
 import time
+from fractions import Fraction
 from pathlib import Path
 from typing import List, Optional, Union
 
@@ -20,6 +20,10 @@ import numpy as np
 
 from backend.core.config import CLIPS_DIR
 from backend.core.error_tracker import error_tracker
+from backend.services.video_encoder import FRAME_NAME, encode_jpegs
+
+BITRATE_KBPS = 2000
+ENCODE_TIMEOUT_SEC = 10          # the alert waits for its clip; encoding normally takes about 0.1 s
 
 
 class ClipRecorder:
@@ -35,7 +39,6 @@ class ClipRecorder:
         self.max_total_mb = max_total_mb
         self.default_fps = default_fps
         self._lock = threading.Lock()
-        self._has_ffmpeg = shutil.which("ffmpeg") is not None
 
     def create_clip(
         self,
@@ -96,48 +99,21 @@ class ClipRecorder:
                 else:
                     resized_frames.append(f)
 
-            # 2. Render initial video via OpenCV
-            with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
-                tmp_path = tmp.name
+            # 2. Encode as H.264, each picture shown for two frame times so a short clip is easy to follow.
+            # The finished file is moved into place, so a clip that failed never leaves a broken video.
+            work = Path(tempfile.mkdtemp(prefix="clip_", dir=str(self.clips_dir)))
+            try:
+                for i, f in enumerate(resized_frames):
+                    cv2.imwrite(str(work / FRAME_NAME.format(i)), f, [cv2.IMWRITE_JPEG_QUALITY, 92])
+                rate = Fraction(fps_val).limit_denominator(1000) / 2
+                problem = encode_jpegs(work, work / "out.mp4", rate, BITRATE_KBPS, ENCODE_TIMEOUT_SEC)
+                if problem:
+                    raise RuntimeError(f"the video encoder failed: {problem}")
+                os.replace(work / "out.mp4", target_file)
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
 
-            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-            writer = cv2.VideoWriter(tmp_path, fourcc, fps_val, (w, h))
-            for f in resized_frames:
-                # Repeat each frame 2 times to make short incident snippets easily watchable
-                for _ in range(2):
-                    writer.write(f)
-            writer.release()
-
-            # 3. Transcode to web-optimized H.264 (faststart) if ffmpeg available
-            if self._has_ffmpeg:
-                cmd = [
-                    "ffmpeg",
-                    "-y",
-                    "-i",
-                    tmp_path,
-                    "-c:v",
-                    "libx264",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-preset",
-                    "ultrafast",
-                    "-movflags",
-                    "+faststart",
-                    str(target_file),
-                ]
-                proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-                if proc.returncode == 0 and target_file.exists():
-                    try:
-                        os.remove(tmp_path)
-                    except OSError:
-                        pass
-                else:
-                    # Fallback to tmp_path copy
-                    shutil.move(tmp_path, str(target_file))
-            else:
-                shutil.move(tmp_path, str(target_file))
-
-            # 4. Prune old clips asynchronously
+            # 3. Prune old clips asynchronously
             self.prune()
 
             return f"/clips/{clean_event_id}.mp4"
