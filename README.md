@@ -9,11 +9,16 @@
 [![Reporting](https://img.shields.io/badge/Reports-PDF%20every%206%2F12%2F24%20h-success)](#-reports)
 [![Inference Engine](https://img.shields.io/badge/Engine-vLLM-green)](https://github.com/vllm-project/vllm)
 
-RapidAlert watches RTSP cameras on a single **NVIDIA Jetson AGX Thor**. A small vision model (DINOv2) looks at every camera about once every 1.5 seconds and notices when the scene changes. When it does, a few frames from before and after the change are sent to a vision-language model (currently `cyankiwi/Qwen3.5-9B-AWQ-4bit`, served by two vLLM containers on separate GPU slices), which describes what is happening and rates it. Results go to a live dashboard, alerts, emails and PDF reports. Nothing leaves the device except the emails.
+RapidAlert watches RTSP cameras on a single **NVIDIA Jetson AGX Thor**. A small vision model (DINOv2) looks at every camera about once every 1.5 seconds and notices when the scene changes. When it does, a few frames from before and after the change are sent to a vision-language model (currently `cyankiwi/Qwen3.5-9B-AWQ-4bit`, served by two vLLM containers on separate GPU slices), which describes what is happening and rates it. Results go to a live dashboard, alerts, emails and PDF reports. Only two things leave the device: the emails, and a ticket with one picture for each confirmed `HIGH` alert, sent to the facility-management system. (WhatsApp and clip export can be switched on.)
 
-This document is the overview and operations guide. For how each part works inside, see [docs/technical_deep_dive.md](docs/technical_deep_dive.md).
+This document is the overview and operations guide. More:
 
-> **Last checked against the code: 2026-12-21.** Numbers quoted as "measured" come from the site deployment on 2026-11-21 (24 cameras) unless another date is given.
+* [docs/status.md](docs/status.md): what works, what does not, what is untested
+* [docs/api.md](docs/api.md): every API call, RapidAlert's own and those to other systems
+* [docs/fixed_values.md](docs/fixed_values.md): what can be set without touching code, and what cannot
+* [docs/technical_deep_dive.md](docs/technical_deep_dive.md): how each part works inside
+
+> **Last checked against the code: 2026-12-21; API, tickets, time and network on 2026-12-28.** Numbers quoted as "measured" come from the site deployment on 2026-11-21 (24 cameras) unless another date is given.
 
 ---
 
@@ -574,60 +579,20 @@ Moving a password out of the files does not take it out of the repository's hist
 
 ## 📡 REST API
 
-Admin routes need the bearer token from `POST /api/auth/login` (sessions last 24 hours; 5 failed logins in a minute lock that client out for a minute).
+Every route, with its request, answer and whether it needs the login, is in **[docs/api.md](docs/api.md)**, together with the calls RapidAlert makes to the ticket system, the recorders, the model servers and the mail server. The ones used most:
 
-| Method | Endpoint | Description | Admin |
+| Method | Endpoint | Description | Login |
 | :--- | :--- | :--- | :---: |
-| `GET` | `/api/status` | system summary, feed health, model status | |
-| `GET` | `/api/metrics` | hardware telemetry | |
-| `GET` | `/api/cameras` | camera list and ingest state | |
-| `POST` | `/api/cameras`, `/api/cameras/batch` | add or update cameras | ✔ |
-| `DELETE` | `/api/cameras/{name}` | remove a camera | ✔ |
-| `POST` | `/api/cameras/validate-context` | check a camera's context and checklists with the model | ✔ |
-| `GET` | `/api/cameras/{name}/frame` | latest frame (JPEG) | |
-| `GET` | `/api/cameras/{name}/stream` | MJPEG fallback stream | |
-| `GET` | `/api/cameras/{name}/stream-urls` | WebRTC / HLS addresses | |
-| `GET` | `/api/cameras/active-streams` | who is watching what | |
-| `GET` | `/api/cameras/{name}/history`, `/api/cameras/{name}/stats` | per-camera results | |
-| `GET` | `/api/drifts` | current drift score per camera | |
-| `GET` | `/api/history` | analysis history (filters) | |
-| `GET` | `/api/incidents/{id}/frames`, `/api/incidents/{id}/frame/{idx}` | stored frames of a check | |
-| `GET` | `/api/alerts`, `/api/alerts/{id}` | alerts | |
-| `GET` | `/api/clips` | stored video clips, newest first | |
-| `POST` | `/api/clips/{name}/export` | copy a stored clip to the export destination | ✔ |
-| `POST` | `/api/cameras/{name}/clip` | cut a clip of the camera's last seconds now | ✔ |
-| `DELETE` | `/api/alerts` | clear alerts | ✔ |
-| `POST` | `/api/alerts/test` | raise a test alert | ✔ |
-| `GET` | `/api/errors`, `/api/errors/summary` | recorded errors | |
-| `GET` | `/api/errors/journal` | the newest complete error records, with stack trace and machine state | ✔ |
-| `GET` | `/api/blackbox/app-state` | what the backend is doing now: cameras sending, model servers answering, queue, overdue checks | |
-| `DELETE` | `/api/errors` | clear the error list | ✔ |
-| `GET` | `/api/config`, `/api/prompts` | current settings and prompts | |
-| `POST` `PATCH` | `/api/config`, `/api/config/system` | change settings | ✔ |
-| `POST` | `/api/prompts` | change prompts | ✔ |
-| `GET` | `/api/scanner/networks` | networks a scan can cover, and the address limit of one scan | ✔ |
-| `POST` | `/api/scanner/scans` | start a scan (`targets`, `username`, `password`, `read_cameras`); answers with the job id, or `409` with the id of the scan that is running | ✔ |
-| `GET` | `/api/scanner/scans/{job_id}` | state, progress and devices of a scan; never holds a login | ✔ |
-| `POST` | `/api/scanner/scans/{job_id}/cancel` | cancel a running scan | ✔ |
-| `POST` | `/api/scanner/scans/{job_id}/add` | add channels of a finished scan as cameras (`items`: `ip`, `channel`, `name`) | ✔ |
-| `GET` | `/api/network/status`, `/api/network/wifi/scan` | network state, visible Wi-Fi | |
-| `POST` | `/api/network/hotspot/{start,stop,config}` | hotspot control | ✔ |
-| `POST` | `/api/network/wifi/{connect,disconnect,forget}` | Wi-Fi client control | ✔ |
-| `GET` | `/api/vlm/stats`, `/api/vlm/health`, `/api/health/vlm` | shard load and health | |
-| `POST` | `/api/vlm/probe` | probe the shards now | |
-| `GET` | `/api/vlm/containers` | container state | |
-| `POST` | `/api/vlm/containers/restart/{name}` | restart a model container | ✔ |
-| `GET` | `/api/reports`, `/api/reports/stats`, `/api/reports/{id}/pdf` | report archive | |
-| `POST` | `/api/reports/generate` | build a report now | |
-| `GET` | `/api/storage/stats`, `/api/archive/stats` | storage use | |
-| `GET` | `/api/watchdog/status` | watchdog summary | |
-| `POST` | `/api/watchdog/audit-containers`, `/api/watchdog/test-alert`, `/api/watchdog/send-daily-digest` | run a check or send a test mail | ✔ |
-| `POST` | `/api/watchdog/sweep-processes` | clean up stray processes now | |
-| `GET` `POST` | `/api/auth/{status,login,setup,logout,change-password}` | admin session (`change-password` needs the login) | |
-| `WS` | `/ws` | live results, alerts, drift and stream state | |
+| `GET` | `/api/health/ready` | is everything up: cameras live, model servers healthy | |
+| `GET` | `/api/status` | newest result of every camera | |
+| `GET` | `/api/alerts` | newest alerts | |
+| `POST` | `/api/auth/login` | login; gives the token for the routes that need one | |
+| `POST` | `/api/cameras` | add or change a camera | ✔ |
+| `POST` | `/api/scanner/scans` | start a camera scan | ✔ |
+| `WS` | `/ws` | live results and alerts | |
 
 > [!WARNING]
-> Several routes that change things are **not** behind the admin login (report generation, model probe, process sweep), and an `admin` account is created on first start with the password `ADMIN_INITIAL_PASSWORD` from `.env`. Treat the dashboard as trusted-network only, and change the admin password from the dashboard (Settings).
+> Every route that changes something needs the login (only the login routes themselves do not), but reading does not: `/api/cameras`, `/api/config` and `/api/network/status` show the camera login and the hotspot password to anyone who can reach the dashboard. Treat it as trusted-network only. An `admin` account is created on first start with the password `ADMIN_INITIAL_PASSWORD` from `.env`; change it from the dashboard (Settings).
 
 ---
 
