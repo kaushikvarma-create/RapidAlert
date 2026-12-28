@@ -16,6 +16,8 @@ from typing import Optional, List
 from backend.core import paths
 from backend.core.error_tracker import error_tracker
 
+SHORT_CLIP_URL = "/clips/"          # /clips/<name>.mp4; the longer videos are at /clips/video/
+
 
 class StorageManager:
     DB_VERSION = 2
@@ -438,8 +440,9 @@ class StorageManager:
 
     def prune_expired_clips(self, retention_hours: float) -> int:
         """
-        Deletes video clip files on disk and nullifies clip_path in DB
-        for incidents older than retention_hours.
+        Deletes the short alert clips on disk and nullifies clip_path in DB
+        for incidents older than retention_hours. The files in clips/video have
+        their own retention (ClipService) and stay.
         """
         if retention_hours <= 0:
             return 0
@@ -458,7 +461,9 @@ class StorageManager:
                 if clip_path_str:
                     try:
                         p = Path(clip_path_str)
-                        if not p.is_absolute():
+                        if clip_path_str.startswith(SHORT_CLIP_URL) and "/" not in clip_path_str[len(SHORT_CLIP_URL):]:
+                            p = paths.clips_dir() / p.name      # a web address, not a place on disk
+                        elif not p.is_absolute():
                             p = paths.data_dir() / clip_path_str
                         if p.exists():
                             p.unlink()

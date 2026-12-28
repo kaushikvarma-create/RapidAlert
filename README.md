@@ -453,7 +453,7 @@ Frames are kept by importance, not as a fixed-size ring:
 | Frames of LOW checks started by motion | 72 hours | `retention_low_trigger_hours` |
 | Frames of LOW routine checks | 36 hours | `retention_low_periodic_hours` |
 | Analysis text | 90 days | `retention_analysis_days` |
-| Incident video clips | 24 hours | `clip_retention_hours` |
+| Short alert clips | 24 hours, at most 5 GB (oldest go first) | `clip_retention_hours` |
 
 A hard cap also applies to stored frames: `incident_frames_max_sets` (100,000) and `incident_frames_max_gb` (11.5 GB).
 

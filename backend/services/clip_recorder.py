@@ -1,7 +1,7 @@
 """
 ClipRecorder: Asynchronously records and encodes incident video clips (MP4).
 Stitches temporal multi-frame sequences into web-optimized H.264 video clips
-with rolling buffer pruning to maintain storage limits.
+with pruning to maintain the storage limit.
 """
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from backend.core.error_tracker import error_tracker
 from backend.services.video_encoder import FRAME_NAME, encode_jpegs
 
 BITRATE_KBPS = 2000
+PRUNE_EVERY_SEC = 60
 ENCODE_TIMEOUT_SEC = 10          # the alert waits for its clip; encoding normally takes about 0.1 s
 
 
@@ -30,15 +31,14 @@ class ClipRecorder:
     def __init__(
         self,
         clips_dir: Path = CLIPS_DIR,
-        max_clips: int = 200,
-        max_total_mb: int = 1024,
+        max_total_mb: int = 5120,
         default_fps: float = 2.0,
     ):
         self.clips_dir = Path(clips_dir)          # made by create_clip, not when the recorder is built
-        self.max_clips = max_clips
         self.max_total_mb = max_total_mb
         self.default_fps = default_fps
         self._lock = threading.Lock()
+        self._next_prune = 0.0
 
     def create_clip(
         self,
@@ -147,26 +147,30 @@ class ClipRecorder:
         )
 
     def prune(self) -> None:
-        """Enforces max_clips and max_total_mb retention policy."""
+        """Keeps the folder below max_total_mb, oldest clips first; looks at most once a minute.
+        Clips past `clip_retention_hours` are removed by StorageManager.prune_expired_clips."""
         try:
             with self._lock:
-                files = list(self.clips_dir.glob("*.mp4"))
-                if not files:
+                if time.monotonic() < self._next_prune:
                     return
-
-                # Sort by modification time ascending (oldest first)
-                files.sort(key=lambda p: p.stat().st_mtime)
-
-                # Total size check
-                total_bytes = sum(p.stat().st_size for p in files)
-                max_bytes = self.max_total_mb * 1024 * 1024
-
-                while files and (len(files) > self.max_clips or total_bytes > max_bytes):
-                    oldest = files.pop(0)
+                self._next_prune = time.monotonic() + PRUNE_EVERY_SEC
+                files = []
+                for path in self.clips_dir.glob("*.mp4"):
                     try:
-                        sz = oldest.stat().st_size
-                        oldest.unlink()
-                        total_bytes -= sz
+                        info = path.stat()
+                    except FileNotFoundError:
+                        continue                # just removed for its age
+                    files.append((info.st_mtime, info.st_size, path))
+                files.sort()
+
+                total_bytes = sum(size for _, size, _ in files)
+                max_bytes = self.max_total_mb * 1024 * 1024
+                for _, size, path in files:
+                    if total_bytes <= max_bytes:
+                        break
+                    try:
+                        path.unlink(missing_ok=True)
+                        total_bytes -= size
                     except OSError:
                         pass
         except Exception as exc:
