@@ -3580,8 +3580,9 @@ const App = {
     for (const cam of cams) {
       const tr = document.createElement('tr');
       tr.innerHTML = `
-        <td><strong>${this._esc(cam.name)}</strong>
-          <input type="text" class="input loc-pick" list="location-options" data-loc-cam="${this._esc(cam.name)}" autocomplete="off" aria-label="Location of ${this._esc(cam.name)}"></td>
+        <td><strong>${this._esc(cam.name)}</strong>&ensp;<span class="loc-facts"></span>
+          <input type="text" class="input loc-pick" list="location-options" data-loc-cam="${this._esc(cam.name)}" autocomplete="off" aria-label="Location of ${this._esc(cam.name)}">
+          <div class="loc-about"></div></td>
         <td><span class="url-truncate" title="${this._esc(cam.url || '')}">${this._esc((cam.url || '').slice(0, 35))}…</span></td>
         <td>
           <label class="toggle">
@@ -3954,6 +3955,22 @@ const App = {
     input.title = this._loc.cameras[input.dataset.locCam] || '';
     input.disabled = !this._loc.list.length;
     input.placeholder = this._loc.list.length ? 'Pick a location…' : 'Upload locations first';
+    this._locShowFacts(input);
+  },
+
+  // The rest of what the list says about the camera's location: type and ID next to the camera's
+  // name, the description below when it says more than the name.
+  _locShowFacts(input) {
+    const cell = input.parentNode;
+    const facts = cell?.querySelector('.loc-facts');
+    const about = cell?.querySelector('.loc-about');
+    if (!facts || !about) return;
+    const id = this._loc.cameras[input.dataset.locCam];
+    const loc = id ? this._loc.list.find(l => l.location_id === id) : null;
+    facts.textContent = loc ? [loc.type, loc.location_id].filter(Boolean).join(' · ') : (this._loc.list.length ? 'No location' : '');
+    facts.classList.toggle('is-none', !loc);
+    const description = (loc?.description || '').trim();
+    about.textContent = description.toLowerCase() === (loc?.name || '').trim().toLowerCase() ? '' : description;
   },
 
   _locRenderList() {

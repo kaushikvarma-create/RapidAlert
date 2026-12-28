@@ -442,6 +442,34 @@ async function main() {
   eq(timers.size, 0, 'no timer left');
   eq($('btn-scan-start').textContent, 'Start scan', 'the button starts a new scan');
 
+  // ── the location facts next to a camera's name in the camera table ────────
+  const cameraRow = cam => {
+    const cell = new El('td');
+    const part = (tag, cls) => { const el = new El(tag); el.className = cls; cell.append(el); return el; };
+    const row = { facts: part('span', 'loc-facts'), input: part('input', 'loc-pick'), about: part('div', 'loc-about') };
+    row.input.dataset.locCam = cam;
+    App._locFillCameraInput(row.input);
+    return row;
+  };
+  App._locSetData({ locations: [], cameras: {} });
+  eq(cameraRow('Yard').facts.textContent, '', 'no list uploaded yet: nothing is said about the location');
+  App._locSetData({
+    locations: [{ location_id: 'L-1', name: 'Store', type: 'ROOM', description: 'store' },
+                { location_id: 'L-2', name: 'Ramp', type: '', description: '<b>North</b> side' }],
+    cameras: { Yard: 'L-1', Dock: 'L-2' },
+  });
+  const yard = cameraRow('Yard'), dock = cameraRow('Dock');
+  eq([yard.facts.textContent, yard.input.value, yard.about.textContent], ['ROOM · L-1', 'Store', ''], 'type and ID; a description that repeats the name is left out');
+  eq([dock.facts.textContent, dock.about.textContent], ['L-2', '<b>North</b> side'], 'no type: the ID alone; text of the file stays text');
+  eq(cameraRow('Gate').facts.textContent, 'No location', 'a camera without a location says so');
+  resetServer(() => ({ status: 200, body: { status: 'ok' } }));
+  yard.input.value = 'Ramp';
+  await App._locOnCameraPick(yard.input);
+  eq(yard.facts.textContent, 'L-2', 'another location picked: the facts follow');
+  yard.input.value = '';
+  await App._locOnCameraPick(yard.input);
+  eq([yard.facts.textContent, yard.about.textContent], ['No location', ''], 'location taken away: the facts go');
+
   eq(consoleLog.errors, [], 'no error was logged by the page code');
 }
 

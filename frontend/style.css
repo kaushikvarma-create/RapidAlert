@@ -2663,7 +2663,10 @@ select.input option {
 .loc-lines { display: flex; flex-direction: column; gap: 3px; max-height: 40vh; overflow-y: auto; }
 .loc-line { font-size: 0.78rem; color: var(--text-2); overflow-wrap: anywhere; }
 .loc-line.is-error { color: var(--red); }
-.cam-table td .loc-pick { display: block; width: 100%; min-width: 185px; margin-top: 4px; }
+.cam-table td .loc-pick { display: block; width: 100%; min-width: 290px; margin-top: 4px; }
+.loc-facts { white-space: nowrap; font-family: var(--font-mono); font-size: 0.7rem; color: var(--text-2); }
+.loc-facts.is-none { font-family: inherit; color: var(--text-muted); }
+.loc-about { margin-top: 3px; font-size: 0.72rem; color: var(--text-2); overflow-wrap: anywhere; }
 
 @media (max-width: 860px) {
   .scan-ch-row { grid-template-columns: 18px minmax(56px, max-content) minmax(0, 1fr); }
