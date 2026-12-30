@@ -757,11 +757,16 @@ Needed after changing a launch setting (context length, image limit, KV cache). 
 ### How many cameras (2026-12-30)
 Measured with test cameras (real video, RapidAlert's own decoding and scene check) added step by step beside 44 live ones, about 80 seconds a step:
 
-| Cameras | Result |
-| :--- | :--- |
-| 74 | all keep their picture rate; 53 GB of memory free |
-| 76 | the edge |
-| 79 | most test cameras slow down: the video decoder of the first slice is full. Power, heat, processor and memory had room left |
+| Cameras | Pictures a second per test camera | Test cameras keeping at least 85% of their rate |
+| :--- | :--- | :--- |
+| 54 | 4.67 | all |
+| 64 | 4.69 | all |
+| 74 | 4.61 (1% less) | all |
+| 76 | 4.30 (8% less) | all; one no longer got the hardware decoder and used the processor |
+| 79 | 3.50 (25% less) | 7 of 35 |
+| 84 | 4.08 (13% less, a separate run) | 25 of 40 |
+
+So it starts at about 75 cameras. Most likely the hardware decoder of the first slice is full, but its load was not measured, and the scene check on the same slice slowed down as well (52 ms at 74 cameras, 169 ms at 76). Power, heat, processor and memory had room left; 53 GB of memory was free at 74 cameras.
 
 Ten more cameras cost about 4 GB of memory, 3 points of processor and 1 W. **The model is full much earlier:** with both model servers, 45 cameras used 90 to 94% of it in busy daytime hours and about 55% at night. More cameras are then checked later, not lost; movement goes first, so quiet cameras wait longest. In a simulation of the queue that agrees with the site's data at 45 cameras, about 35 cameras stay close to the 5-minute check by day and about 55 at night.
 
