@@ -87,6 +87,14 @@ else
     done
 fi
 
+# Open the second slice once, alone, before anything else uses the GPU, and make it again if it
+# does not answer: after some starts it existed but hung every program (the second model server)
+# until it was made again. At most about a minute; a failure here never stops the start.
+SLICE_CHECK=/usr/local/sbin/rapidalert-slice-check
+if [ -x "$SLICE_CHECK" ]; then
+    timeout -k 5 240 "$SLICE_CHECK" --repair || true
+fi
+
 # 4. Set container permissions on capability devices
 if [ -d /dev/nvidia-caps ]; then
     chmod 666 /dev/nvidia-caps/nvidia-cap* 2>/dev/null || true

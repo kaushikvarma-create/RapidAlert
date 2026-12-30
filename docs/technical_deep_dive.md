@@ -198,8 +198,9 @@ $$\text{load score} = (\text{in flight} + \text{queued} + 1) \times \text{recent
 1. waits up to 180 s for the NVIDIA driver;
 2. turns on persistence mode and MIG;
 3. creates the 2-slice instance (profile 83, `2g.0gb+gfx`, 12 SMs; fallback 82) and the 1-slice instance (profile 78, `1g.0gb+me`, 6 SMs plus the media engine; fallback 80) if either is missing;
-4. makes `/dev/nvidia-caps/nvidia-cap*` accessible to containers;
-5. writes the discovered MIG UUIDs into `config/system.json` (`vllm_endpoints[*].mig_uuid`, `backend_mig_uuid`).
+4. opens the second slice once, alone, and makes it again if it does not answer within 20 s (`slice_check.py --repair`, at most twice). After starts on 10, 16, 29 and 30 Dec 2026 that slice existed but hung every program in `cuDevicePrimaryCtxRetain`, also with the model server stopped. The trigger is not proven; both model servers opening their slices for the first time in the same second is suspected;
+5. makes `/dev/nvidia-caps/nvidia-cap*` accessible to containers;
+6. writes the discovered MIG UUIDs into `config/system.json` (`vllm_endpoints[*].mig_uuid`, `backend_mig_uuid`).
 
 ### 7.2 How a container reaches its slice
 On JetPack, `--gpus` and `NVIDIA_VISIBLE_DEVICES=MIG-…` do not select a slice. The container must be given the capability device nodes for its GPU instance:

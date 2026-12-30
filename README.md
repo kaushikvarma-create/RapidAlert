@@ -414,6 +414,7 @@ Rules worth knowing:
 * An email that cannot be sent is retried for about 33 minutes, so a network that comes up late does not lose it.
 * The start-up email waits for the clock to be set from a time server (the Thor keeps no time without power), and tells a host reboot from a service restart by the kernel's boot id.
 * If `rapidalert_vllm_1` fails with "CUDA device busy or unavailable", its GPU slice is faulty: `sudo ./scripts/recreate_gpu_slice.sh` recreates it without a reboot (it restarts the backend).
+* If `rapidalert_vllm_1` runs but never answers and its log ends at `rank 0 in world size 1`, its GPU slice is blocked; restarting the container does not help. `python3 -I backend/platform/thor/slice_check.py` tests the slice (no sudo, changes nothing) and the same script as above repairs it.
 
 Emails go through Gmail SMTP using `report_sender_email` and the password in `.env` (`MAIL_SENDER_PASSWORD`), to `watchdog_email_recipients` (falling back to `report_email_recipients`).
 
@@ -659,6 +660,7 @@ The AnyDesk keeper is part of that setup. It can also be installed, looked at an
 | Kernel crash | restart after 10 s instead of stopping forever |
 | Sleep | disabled outright |
 | GPU slicing (`scripts/create-thor-mig.sh`) | retries for up to a minute and reports failure instead of going on without slices |
+| Second slice test (`backend/platform/thor/slice_check.py`) | after some starts the second slice exists but answers no program, and `rapidalert_vllm_1` hangs for good. Right after slicing, before anything else uses the GPU, the slice is opened once and made again (at most twice) if it does not answer. The boot guard tests it again 4 minutes later and only reports |
 | Boot guard (`scripts/rapidalert-boot-guard.sh`) | 4 minutes after every start checks GPU slices, desktop session and AnyDesk; re-runs the slicing, restarts the login manager; restarts the machine as a last resort, at most 3 times in a row; then keeps watching AnyDesk (10 minutes not reachable with the internet up: restarts the login manager, at most once an hour) |
 | AnyDesk keeper (`scripts/rapidalert-remote-keeper.sh`) | a service of the desktop user, no root. Every 20 s it reads whether AnyDesk holds a connection to a server outside the machine. Not reachable for 2 minutes while the internet is up (stuck, crashed or never started): stops AnyDesk's processes and starts AnyDesk again in the desktop session. Restarts AnyDesk only, at most once in 10 minutes. Without internet it does nothing |
 | Cool-down guard (`scripts/rapidalert-thermal-guard.sh`) | hottest sensor at 98 °C for 15 s: stops RapidAlert and the model containers. 10 minutes after the board is back at 75 °C or below: starts RapidAlert again. Restarts anyway after 45 minutes if at or below 85 °C. Stops and starts the application only |

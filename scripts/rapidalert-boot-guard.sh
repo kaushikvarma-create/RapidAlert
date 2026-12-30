@@ -25,6 +25,7 @@ RUN_USER=clove
 SETTLE_SEC=${GUARD_SETTLE_SEC:-240}     # a good start has AnyDesk online about 2 minutes after boot
 MAX_BAD_BOOTS=3
 MIG_SCRIPT=/usr/local/bin/create-thor-mig.sh
+SLICE_CHECK=/usr/local/sbin/rapidalert-slice-check
 ACTIONS=""
 
 mkdir -p "${STATE_DIR}"
@@ -106,6 +107,16 @@ if ! slices_ok; then
     else
         systemctl start gdm3
         restart_machine "GPU slices could not be created" || true
+    fi
+fi
+
+# The second slice can exist and still answer nobody. It was tested, and repaired if needed, before
+# anything used it (create-thor-mig.sh). By now the cameras and the model servers run, so here it
+# is only reported: making it again can fault the backend, and a running server is not killed.
+if slices_ok && [ -x "${SLICE_CHECK}" ]; then
+    timeout -k 5 90 "${SLICE_CHECK}" >> "${LOG}" 2>&1
+    if [ $? -eq 1 ]; then
+        act "the second GPU slice does not answer, so the second model server hangs. To repair it: sudo ./scripts/recreate_gpu_slice.sh"
     fi
 fi
 

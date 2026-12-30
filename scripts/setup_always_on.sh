@@ -20,6 +20,8 @@
 #      regardless and left the GPU without slices: the display server then
 #      crashed at every start, so there was no desktop, no AnyDesk and no
 #      RapidAlert until a second start. (Installs scripts/create-thor-mig.sh.)
+#      It also tests the second slice before anything uses it and makes it
+#      again if it does not answer (backend/platform/thor/slice_check.py).
 #   4. Boot guard. A root service that checks, four minutes after every
 #      start, that the GPU slices, the desktop session and AnyDesk are up;
 #      repairs what it can; RESTARTS (never powers off) the machine as a
@@ -60,6 +62,7 @@ WAKE_AFTER_SEC=300
 SLEEP_TARGETS="sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIG_BIN=/usr/local/bin/create-thor-mig.sh
+SLICE_CHECK_BIN=/usr/local/sbin/rapidalert-slice-check
 BOOTGUARD_BIN=/usr/local/sbin/rapidalert-boot-guard
 BOOTGUARD_UNIT=/etc/systemd/system/rapidalert-boot-guard.service
 BACKUP_ROOT=/var/backups/rapidalert-always-on      # originals of everything this script replaces
@@ -81,6 +84,7 @@ status() {
     echo "== frozen system:     hardware watchdog $(systemctl show -p RuntimeWatchdogUSec --value 2>/dev/null) (reset if the system freezes)"
     echo "== sleep targets:     $(systemctl is-enabled ${SLEEP_TARGETS} 2>/dev/null | sort | uniq -c | tr '\n' ' ')"
     echo "== GPU slicing script: $(grep -q 'count_slices' ${MIG_BIN} 2>/dev/null && echo 'retrying version installed' || echo 'OLD version (no retry)')"
+    echo "== second slice test: $([[ -x ${SLICE_CHECK_BIN} ]] && echo installed || echo 'NOT installed')"
     echo "== boot guard:        $(systemctl is-active rapidalert-boot-guard 2>/dev/null) / $(systemctl is-enabled rapidalert-boot-guard 2>/dev/null)"
     [[ -r /run/rapidalert-boot-guard.status ]] && echo "== last guard check:  $(cat /run/rapidalert-boot-guard.status)"
     echo "== login hook:        $(grep -qE '^[^#]*killall' ${GDM_HOOK} 2>/dev/null && echo 'STILL KILLS the user processes when a desktop session ends' || echo 'harmless')"
@@ -114,7 +118,7 @@ backup_originals() {
     local dir="${BACKUP_ROOT}/original"
     if [[ ! -d "${dir}" ]]; then
         mkdir -p "${dir}"
-        for f in ${MIG_BIN} ${SYSCTL_FILE} ${BOOTGUARD_BIN} ${BOOTGUARD_UNIT} ${GDM_HOOK} ${FAN_CONF} ${THERMAL_BIN} ${THERMAL_UNIT} ${BLACKBOX_UNIT}; do
+        for f in ${MIG_BIN} ${SLICE_CHECK_BIN} ${SYSCTL_FILE} ${BOOTGUARD_BIN} ${BOOTGUARD_UNIT} ${GDM_HOOK} ${FAN_CONF} ${THERMAL_BIN} ${THERMAL_UNIT} ${BLACKBOX_UNIT}; do
             if [[ -e "$f" ]]; then
                 mkdir -p "${dir}$(dirname "$f")" && cp -p "$f" "${dir}$f"
             else
@@ -133,7 +137,7 @@ backup_originals() {
     # And a dated copy of what is there right now, on every run.
     local now="${BACKUP_ROOT}/$(date +%Y%m%d_%H%M%S)"
     mkdir -p "${now}"
-    for f in ${MIG_BIN} ${SYSCTL_FILE} ${BOOTGUARD_BIN} ${BOOTGUARD_UNIT} ${GDM_HOOK} ${FAN_CONF} ${THERMAL_BIN} ${THERMAL_UNIT} ${BLACKBOX_UNIT}; do
+    for f in ${MIG_BIN} ${SLICE_CHECK_BIN} ${SYSCTL_FILE} ${BOOTGUARD_BIN} ${BOOTGUARD_UNIT} ${GDM_HOOK} ${FAN_CONF} ${THERMAL_BIN} ${THERMAL_UNIT} ${BLACKBOX_UNIT}; do
         [[ -e "$f" ]] && mkdir -p "${now}$(dirname "$f")" && cp -p "$f" "${now}$f"
     done
 }
@@ -154,6 +158,9 @@ EOF
     sysctl -q -p ${SYSCTL_FILE}
 
     systemctl mask ${SLEEP_TARGETS} >/dev/null 2>&1
+
+    # Test (and repair) of the second GPU slice, called by the slicing script and the boot guard.
+    install -m 755 "${REPO_DIR}/backend/platform/thor/slice_check.py" ${SLICE_CHECK_BIN}
 
     # GPU slicing that retries and verifies (takes effect at the next start of the machine).
     if ! cmp -s "${REPO_DIR}/scripts/create-thor-mig.sh" ${MIG_BIN}; then
@@ -282,7 +289,7 @@ FANPY
     done
     rm -f /var/lib/nvfancontrol/status
     systemctl restart nvfancontrol 2>/dev/null || true
-    rm -f ${GUARD_UNIT} ${GUARD_BIN} ${SYSCTL_FILE} ${BOOTGUARD_UNIT} ${BOOTGUARD_BIN}
+    rm -f ${GUARD_UNIT} ${GUARD_BIN} ${SYSCTL_FILE} ${BOOTGUARD_UNIT} ${BOOTGUARD_BIN} ${SLICE_CHECK_BIN}
     # Put back the original of every file this script replaced.
     src="$(original_of ${MIG_BIN})"
     if [[ -n "${src}" ]]; then
