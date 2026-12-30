@@ -218,7 +218,7 @@ On JetPack, `--gpus` and `NVIDIA_VISIBLE_DEVICES=MIG-…` do not select a slice.
 `start_vllm.sh <index>` passes every node matching `nvidia-cap<index+1>*`; the lists above are what the two running containers hold (`docker inspect`). The backend itself is pinned to slice 0 by `run.sh` (`CUDA_VISIBLE_DEVICES=<backend_mig_uuid>`), falling back to device 0 if that UUID is not active.
 
 ### 7.3 Memory
-CPU and GPU share one pool (122 GiB usable). Measured on 2026-11-21 with 24 cameras: about 21.8 GiB of GPU memory per model container, about 3.7 GiB for the backend, 72 GiB used in total and 50 GiB available. Compiler caches (`~/.cache/rapidalert/vllm`) are mounted into the containers so a restart does not recompile.
+CPU and GPU share one pool (122 GiB usable). Measured on 2026-11-21 with 24 cameras: about 21.8 GiB of GPU memory per model container, about 3.7 GiB for the backend, 72 GiB used in total and 50 GiB available. Compiler caches (`~/.cache/rapidalert/vllm`) are mounted into the containers so a restart does not recompile. On 2026-12-30 with 44 live cameras and both model servers: 43 GB available. Each camera keeps about 0.4 GB of pictures; how many cameras fit is in the README ("How many cameras").
 
 ---
 

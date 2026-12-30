@@ -18,7 +18,7 @@ This document is the overview and operations guide. More:
 * [docs/fixed_values.md](docs/fixed_values.md): what can be set without touching code, and what cannot
 * [docs/technical_deep_dive.md](docs/technical_deep_dive.md): how each part works inside
 
-> **Last checked against the code: 2026-12-21; API, tickets, time and network on 2026-12-28.** Numbers quoted as "measured" come from the site deployment on 2026-11-21 (24 cameras) unless another date is given.
+> **Last checked against the code: 2026-12-21; API, tickets, time and network on 2026-12-28; mails, GPU slices and camera limits on 2026-12-30.** Numbers quoted as "measured" come from the site deployment on 2026-11-21 (24 cameras) unless another date is given.
 
 ---
 
@@ -418,6 +418,8 @@ Rules worth knowing:
 
 Emails go through Gmail SMTP using `report_sender_email` and the password in `.env` (`MAIL_SENDER_PASSWORD`), to `watchdog_email_recipients` (falling back to `report_email_recipients`).
 
+**Who gets what** is set in the dashboard, Settings > Reports, in two columns: *Reports only* gets the PDF reports; *Reports and logs* gets the reports, the fault mails with their logs and the machine's status mails. A change counts from the next mail, without a restart. The page edits three lists in `config/system.json` (`report_email_recipients`, `watchdog_email_recipients`, `diagnostic_email_recipients`); an address that stays in its column keeps exactly the mails it had.
+
 ---
 
 ## 📊 Reports
@@ -751,6 +753,21 @@ Needed after changing a launch setting (context length, image limit, KV cache). 
 | Model time, routine check (4 frames, about 3,000 prompt tokens) | 10.7 s | 15.2 s |
 | Model time, trigger (5 frames, about 3,550 prompt tokens) | 13.5 s | 17.5 s |
 | Trigger to result (includes the deliberate 5 s wait for the "after" frames) | 18.9 s | 30.7 s |
+
+### How many cameras (2026-12-30)
+Measured with test cameras (real video, RapidAlert's own decoding and scene check) added step by step beside 44 live ones, about 80 seconds a step:
+
+| Cameras | Result |
+| :--- | :--- |
+| 74 | all keep their picture rate; 53 GB of memory free |
+| 76 | the edge |
+| 79 | most test cameras slow down: the video decoder of the first slice is full. Power, heat, processor and memory had room left |
+
+Ten more cameras cost about 4 GB of memory, 3 points of processor and 1 W. **The model is full much earlier:** with both model servers, 45 cameras used 90 to 94% of it in busy daytime hours and about 55% at night. More cameras are then checked later, not lost; movement goes first, so quiet cameras wait longest. In a simulation of the queue that agrees with the site's data at 45 cameras, about 35 cameras stay close to the 5-minute check by day and about 55 at night.
+
+Only one model server ran during the camera test, so its power readings are low: with both servers and 45 cameras the Thor averaged 104 W.
+
+Do not start or restart the backend while another large program runs on the Thor. On 30 December memory went from 50 GB free to none within minutes that way, and the machine restarted.
 
 ### Tests
 ```bash
