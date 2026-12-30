@@ -294,3 +294,10 @@ def resolve_stored(stored, lay: Optional[Layout] = None) -> Optional[Path]:
         if candidate.exists():
             return candidate
     return None
+
+
+# ── The host's own records (read for the fault mails; never written) ──
+
+SYSTEM_LOG = Path("/var/log/syslog")
+KERNEL_LOG = Path("/var/log/kern.log")
+SYSTEM_CRASH_DIR = Path("/var/crash")

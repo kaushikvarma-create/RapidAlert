@@ -89,6 +89,7 @@ def _build_production(_diag_cameras_online: Callable[[], str], _diag_shards_heal
     from backend.services.mediamtx_service import mediamtx_service
     from backend.services.network_service import NetworkService
     from backend.app.time_sync import build_time_sync
+    from backend.app.mail_logs import add_host_records
 
     sys_cfg = config_manager.get()
     config_manager.finish_start()       # last good copy of config/system.json; a bad file is recorded
@@ -109,6 +110,7 @@ def _build_production(_diag_cameras_online: Callable[[], str], _diag_shards_heal
         frame_store=frame_store,
         vlm_pool=vlm_pool,
     )
+    add_host_records(watchdog_emailer)      # the recent logs and programs in the mails
     prompt_manager = PromptManager(
         PROMPTS_CONFIG_PATH,
         cameras_config_provider=camera_manager.get_config,

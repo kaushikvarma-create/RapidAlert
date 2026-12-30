@@ -65,6 +65,7 @@ IMPORTED = {
     "backend.services.mediamtx_service": ["mediamtx_service"],
     "backend.services.network_service": ["NetworkService"],
     "backend.app.time_sync": ["build_time_sync"],
+    "backend.app.mail_logs": ["add_host_records"],
 }
 
 
@@ -124,6 +125,7 @@ EXPECTED_MANIFEST = [
     ["call", "ReportingService", ["DATABASE_PATH", "SYSTEM_CONFIG_PATH", "vlm_pool", "frame_store"], {}],
     ["call", "WatchdogEmailer", [], {"camera_manager": "camera_manager", "config_path": "SYSTEM_CONFIG_PATH",
                                      "db_path": "DATABASE_PATH", "frame_store": "frame_store", "vlm_pool": "vlm_pool"}],
+    ["call", "add_host_records", ["watchdog_emailer"], {}],
     ["call", "PromptManager", ["PROMPTS_CONFIG_PATH"], {"cameras_config_provider": "camera_manager.get_config"}],
     ["call", "NetworkService", [], {"broadcaster": "ws_manager.broadcast", "config_manager": "config_manager",
                                     "dashboard_port": "sys_cfg.dashboard_port"}],

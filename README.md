@@ -409,6 +409,7 @@ Rules worth knowing:
 * A restart of the backend or of the Thor sends a `SYSTEM_RESTART` email, which says whether the previous shutdown was clean.
 * **One email per incident, not per retry.** A container that is down produces: one email when it goes down, one if it cannot be recovered automatically, a reminder every 6 hours while it stays down, and one when it is serving again. "Serving again" means the model answers, not that Docker accepted a restart. The open incident is kept in `data/watchdog_incidents.json`, so a backend restart neither repeats nor loses these emails.
 * **The cause is in the email.** The container's log is checked for known failures (GPU slice unusable, no GPU visible, out of memory, cache memory, port in use, model files missing). An unknown failure quotes the last error line instead of guessing.
+* **Recent logs come along.** Every fault, status and daily email shows recent crashes and restarts, errors, log lines and running programs, with more in an attached text file. After a restart it also shows the last lines before the stop. Report emails do not carry logs.
 * A fault that keeps repeating is emailed less and less often (after 10 minutes, then 20, 40 ... up to 6 hours).
 * An email that cannot be sent is retried for about 33 minutes, so a network that comes up late does not lose it.
 * The start-up email waits for the clock to be set from a time server (the Thor keeps no time without power), and tells a host reboot from a service restart by the kernel's boot id.

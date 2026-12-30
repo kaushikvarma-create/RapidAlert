@@ -23,6 +23,7 @@ from backend.core.config import DATABASE_PATH, DEFAULT_DASHBOARD_PORT, SYSTEM_CO
 from backend.core.net import dashboard_url
 from backend.core.settings import store as settings_store
 from backend.core.error_tracker import error_tracker
+from backend.outputs.mail.machine_log import MachineLog, as_html, as_text
 
 
 class WatchdogEmailer:
@@ -32,6 +33,8 @@ class WatchdogEmailer:
     """
     REPEAT_QUIET_RESET_SEC = 3600.0     # a fault not seen for this long counts as new again
     REPEAT_MAX_WAIT_SEC = 6 * 3600.0    # longest wait between two mails about the same repeating fault
+    # Mails about a start also show the last lines of the run before it.
+    ABOUT_A_START = ("POWER_OUTAGE_RECOVERY", "UNEXPECTED_CRASH_RECOVERY", "THOR_SYSTEM_REBOOT", "SYSTEM_RESTART", "DIAG_BOOT_REPORT")
 
     def __init__(
         self,
@@ -59,6 +62,8 @@ class WatchdogEmailer:
         self._repeat_state: dict[str, dict] = {}
         self._start_time = time.monotonic()
         self._boot_wall_time = time.time()
+        self.prior_state_snapshot: dict = {}
+        self.machine_log = MachineLog()
 
     @staticmethod
     def get_host_boot_time() -> float:
@@ -362,6 +367,21 @@ class WatchdogEmailer:
             cfg.get("report_email_recipients", ["pandalavacarji@gmail.com", "reportsclove@gmail.com"])
         )
 
+    def _recent_logs(self, event_type: str = "") -> Tuple[str, str]:
+        """The recent logs, crashes and programs for a mail: the part shown in it, and the attached text."""
+        try:
+            sections = self.machine_log.collect(self.prior_state_snapshot if event_type in self.ABOUT_A_START else None)
+            return as_html(sections), as_text(sections)
+        except Exception as exc:                       # the mail itself matters more
+            print(f"[WatchdogEmailer] ⚠️ The recent logs could not be added to the mail: {type(exc).__name__}: {exc}")
+            return "", ""
+
+    @staticmethod
+    def _attach_logs(msg: EmailMessage, text: str) -> None:
+        if text:
+            msg.add_attachment(text.encode("utf-8"), maintype="text", subtype="plain",
+                               filename=f"rapidalert-logs-{datetime.now().strftime('%Y%m%d-%H%M')}.txt")
+
     # Seconds to wait before each further attempt when a mail cannot be sent (about 33 minutes in
     # all). On 2026-11-23 the power-outage mail was tried once, 50 s after power-up, before the
     # network switch had finished starting, and was never tried again - so nobody was told.
@@ -652,6 +672,7 @@ class WatchdogEmailer:
             </div>
             """
 
+        logs_part, logs_text = self._recent_logs()
         html_body = f"""<!DOCTYPE html>
 <html>
 <head><meta charset='utf-8'></head>
@@ -682,6 +703,8 @@ class WatchdogEmailer:
 
             {tools_html}
             {logs_html}
+
+            {logs_part}
 
             <div style='margin-top: 20px; text-align: center;'>
                 <a href='{self._dashboard_url()}' style='background: #0f172a; color: #ffffff; text-decoration: none; padding: 10px 20px; border-radius: 6px; font-size: 12px; font-weight: 700; display: inline-block;'>
@@ -716,6 +739,7 @@ class WatchdogEmailer:
             f"Review dashboard at {self._dashboard_url()}"
         )
         msg.add_alternative(html_body, subtype="html")
+        self._attach_logs(msg, logs_text)
 
         self._smtp_send(msg, sender_email, sender_password,
                         ok_msg=f"📨 Container crash alert email dispatched successfully to: {recipients}", fail_msg="Failed to dispatch container crash email", timeout=25)
@@ -789,6 +813,7 @@ class WatchdogEmailer:
         </div>
         """
 
+        logs_part, logs_text = self._recent_logs(event_type)
         html_body = f"""<!DOCTYPE html>
 <html>
 <head><meta charset='utf-8'></head>
@@ -819,6 +844,8 @@ class WatchdogEmailer:
             {action_html}
             {stack_html}
 
+            {logs_part}
+
             <div style='margin-top: 20px; text-align: center;'>
                 <a href='{self._dashboard_url()}' style='background: #0f172a; color: #ffffff; text-decoration: none; padding: 10px 20px; border-radius: 6px; font-size: 12px; font-weight: 700; display: inline-block;'>
                     🖥️ Open The Sentry Dashboard
@@ -842,6 +869,7 @@ class WatchdogEmailer:
         msg["To"] = ", ".join(recipients)
         msg.set_content(f"The Sentry System Event: {title}\nTime: {ts_str}\n\n{message}\n\nUptime: {uptime_str}")
         msg.add_alternative(html_body, subtype="html")
+        self._attach_logs(msg, logs_text)
 
         self._smtp_send(msg, sender_email, sender_password,
                         ok_msg=f"📨 System event email dispatched successfully to: {recipients}", fail_msg="Failed to dispatch email", timeout=25)
@@ -864,6 +892,7 @@ class WatchdogEmailer:
             return
 
         ts_str = datetime.now().strftime("%d %b %Y %H:%M:%S IST")
+        logs_part, logs_text = self._recent_logs()
         html_body = f"""<!DOCTYPE html>
 <html>
 <head><meta charset='utf-8'></head>
@@ -876,6 +905,7 @@ class WatchdogEmailer:
         </div>
         <div style='padding: 20px 24px; font-size: 13px; color: #334155; line-height: 1.5;'>
             {message}
+            {logs_part}
             <div style='margin-top: 16px; text-align: center;'>
                 <a href='{self._dashboard_url()}' style='background: #047857; color: #ffffff; text-decoration: none; padding: 8px 18px; border-radius: 6px; font-size: 12px; font-weight: 700; display: inline-block;'>
                     🖥️ Check System Status
@@ -891,6 +921,7 @@ class WatchdogEmailer:
         msg["To"] = ", ".join(recipients)
         msg.set_content(f"Resolved: {title}\nTime: {ts_str}\n\n{message}")
         msg.add_alternative(html_body, subtype="html")
+        self._attach_logs(msg, logs_text)
 
         self._smtp_send(msg, sender_email, sender_password,
                         ok_msg=f"✅ Incident resolution email sent to: {recipients}", fail_msg="Resolution email dispatch failed", timeout=20)
@@ -1074,6 +1105,7 @@ class WatchdogEmailer:
             for cam, mode in summary["camera_modes"].items()
         ) or "<span>All 7 cameras active</span>"
 
+        logs_part, logs_text = self._recent_logs()
         html_body = f"""<!DOCTYPE html>
 <html>
 <head><meta charset='utf-8'></head>
@@ -1158,6 +1190,8 @@ class WatchdogEmailer:
                 📑 <strong>Shift Reporting Activity:</strong> {summary['reports_generated_24h']} executive shift reports generated and {summary['reports_sent_24h']} dispatched to executive recipients in the past 24 hours.
             </div>
 
+            {logs_part}
+
             <div style='margin-top: 20px; text-align: center;'>
                 <a href='{self._dashboard_url()}' style='background: #0f172a; color: #ffffff; text-decoration: none; padding: 10px 20px; border-radius: 6px; font-size: 12px; font-weight: 700; display: inline-block;'>
                     🖥️ Open The Sentry Dashboard
@@ -1179,6 +1213,7 @@ class WatchdogEmailer:
         msg["To"] = ", ".join(recipients)
         msg.set_content(f"The Sentry 24-Hour System Health Digest for {date_str}\nUptime: {summary['uptime']}\nTotal Errors: {total_errs}\nAI Analyses: {summary['total_analyses_24h']}")
         msg.add_alternative(html_body, subtype="html")
+        self._attach_logs(msg, logs_text)
 
         self._smtp_send(msg, sender_email, sender_password,
                         ok_msg=f"📊 Daily health digest email dispatched to: {recipients}", fail_msg="Daily digest email dispatch failed", timeout=25)

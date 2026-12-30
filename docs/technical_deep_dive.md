@@ -285,6 +285,8 @@ Container faults are mailed per **incident**, tracked by the watchdog in `_conta
 
 One-shot fault mails from the error tracker use a growing wait per fault (10 min, 20, 40 ... 6 h, reset after a quiet hour). On startup it reads the previous run's state file (`data/system_state.json`) and compares the kernel boot id to tell a service restart from a host reboot, and a clean stop from an unclean one. The label "power outage" means only "unclean stop plus a new boot"; it is not a measurement of power. The mail is composed after the clock has been set from a time server (up to 10 minutes' wait), because after a power loss the Thor starts with the time of its last shutdown. The daily digest (08:00) summarises uptime, analyses, errors by severity, camera decoding and container restarts for the last 24 hours.
 
+**Recent logs in the mails** (`backend/outputs/mail/machine_log.py`). Fault, container, "resolved", status and daily mails show the starts of the machine and whether the stop before was abrupt, crash dumps, serious kernel messages, the errors of the last 24 hours (equal ones counted together), the latest log lines and system events, the containers and the busiest programs; the longer form goes along as a text file. Mails about a start also show the last lines of the run before it. These are found in the system log by process number, because after a power loss the journal of the lost run can be missing and the clock starts in the past. Values from `.env` and logins in addresses are taken out, and of a program only its name is shown. The machine's own records come from `backend/platform/thor/host_records.py`. If something cannot be read the mail says so and still goes. Report mails (PDF) carry none of this.
+
 ---
 
 ## 10. Reports
